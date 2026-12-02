@@ -1296,7 +1296,7 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
         verbose = False
         a_in = self.radii[gId]
         a_out = self.outer_radii[gId]
-        lId = int(np.where(self.eidx == gId)[0])
+        lId = int(np.where(self.eidx == gId)[0][0])
 
         if a_in < a_out:
             cyl = RichardsNoMPIWrapper(self.RichardsNCCylFoam())  # only works for RichardsCylFoam compiled without MPI
