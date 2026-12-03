@@ -195,7 +195,7 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
         if not (self.cell2seg.get(-1) is None):
             aboveGround = self.cell2seg.get(-1)
         self.airSegs = np.array(list(set(np.concatenate((aboveGround,
-                                                    np.where(np.array(self.organTypes) > 3
+                                                    np.where(np.array(self.organTypes) != 2
                                                     )[0])))))
         self.airSegs.sort()  # to go from local segIdx to global segIdx easely
 
@@ -1260,6 +1260,8 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
                     'mol_rhizo', mol_rhizo, 'self.maxdiff1d3dCNW_abs', self.maxdiff1d3dCNW_abs)
                     print('lens', len(idSegs), idCylsAll, len(idCyls))  # how many old and new cylinders?
                     raise Exception
+            elif res_CC < 0.:
+                res_CC = 0.  # 1d content slightly above 3d content: do not create negative content in new cylinders
         else:
             res_CC = 0
 
