@@ -126,6 +126,7 @@ public:
 		// Component
 		bcSTopType_[0] = getParam<int>("Soil.BC.Top.SType", outflow);
 		bcSBotType_[0] = getParam<int>("Soil.BC.Bot.SType", outflow);
+		// concentration [g/cm3 water] or [mol/cm3 water], or flux [g/(cm2 day)] or [mol/(cm2 day)], depending on SType
 		bcSTopValue_[0] = getParam<Scalar>("Soil.BC.Top.CValue", 0.);
 		bcSBotValue_[0] = getParam<Scalar>("Soil.BC.Bot.CValue", 0.);
 
@@ -136,12 +137,20 @@ public:
 		if (bcTopType_==atmospheric) {
 			precipitation_ = InputFileFunction("Climate", "Precipitation", "Time", 0.); // cm/day (day)
 			precipitation_.setVariableScale(1./(24.*60.*60.)); // s -> day
-			precipitation_.setFunctionScale(1.e3/(24.*60.*60.)/100); // cm/day -> kg/(m²*s)
+			if(useMoles){
+				precipitation_.setFunctionScale(rho_molar/(24.*60.*60.)/100); // cm/day) -> mol/(m²*s)
+			} else {
+				precipitation_.setFunctionScale(rho_/(24.*60.*60.)/100); // cm/day -> kg/(m²*s)
+			}
 		}
         if (bcSTopType_[0]==managed) {
             soluteInput_ = InputFileFunction("Managed", "Input", "Time", 0.); // cm/day (day)
             soluteInput_.setVariableScale(1./(24.*60.*60.)); // s -> day
-            soluteInput_.setFunctionScale(10./(24.*60.*60.)); // g/(cm2 day) -> kg/(m²*s)
+			if(useMoles){
+				soluteInput_.setFunctionScale(10000./(24.*60.*60.)); // mol/(cm2 day) -> mol/(m²*s)
+			}else{
+				soluteInput_.setFunctionScale(10./(24.*60.*60.)); // g/(cm2 day) -> kg/(m²*s)
+			}
 //            for (int i=0; i<27; i++) {
 //                std::cout << soluteInput_.f(i*0.333*24.*60.*60.) << "\n";
 //            }
@@ -150,12 +159,22 @@ public:
 		if (bcBotType_==FixedFlux) {
 			bottomflux_ = InputFileFunction("Bottom", "Waterflux", "Time", 0.); // cm/day (day)
 			bottomflux_.setVariableScale(1./(24.*60.*60.)); // s -> day
-			bottomflux_.setFunctionScale(1.e3/(24.*60.*60.)/100); // cm/day -> kg/(m²*s)
+			// bottomflux_.setFunctionScale(1.e3/(24.*60.*60.)/100); // cm/day -> kg/(m²*s)
+			if(useMoles){
+				bottomflux_.setFunctionScale(rho_molar/(24.*60.*60.)/100); // cm/day) -> mol/(m²*s)
+			} else {
+				bottomflux_.setFunctionScale(rho_/(24.*60.*60.)/100); // cm/day -> kg/(m²*s)
+			}
+			
 		}
 		if (bcSBotType_[0]==managed) {
             bottomfluxS_ = InputFileFunction("ManagedBottom", "Input", "Time", 0.); // cm/day (day)
             bottomfluxS_.setVariableScale(1./(24.*60.*60.)); // s -> day
-            bottomfluxS_.setFunctionScale(10./(24.*60.*60.)); // g/(cm2 day) -> kg/(m²*s)
+			if(useMoles){
+				bottomfluxS_.setFunctionScale(10000./(24.*60.*60.)); // mol/(cm2 day) -> mol/(m²*s)
+			}else{
+				bottomfluxS_.setFunctionScale(10./(24.*60.*60.)); // g/(cm2 day) -> kg/(m²*s)
+			}
 //            for (int i=0; i<27; i++) {
 //                std::cout << soluteInput_.f(i*0.333*24.*60.*60.) << "\n";
 //            }
@@ -176,7 +195,8 @@ public:
             km_ = getParam<Scalar>("RootSystem.Uptake.Km", 3.1e-9 /1000. )*1e3;  // [g cm-3] -> [kg m-3]
         }
 		sigma_ = getParam<Scalar>("RootSystem.Uptake.ActiveTransport", 0.); // 1 for passive transport, 0 for active transport
-
+		kLin_ = getParam<Scalar>("RootSystem.Uptake.kLin", 0.)/100./24./3600.; // [cm day-1] -> [m s-1], same for mol and g
+		
 		// Buffer power
 		b_ = getParam<Scalar>("Component.BufferPower", 0.);
 		freundlichN_ = getParam<Scalar>("Component.FreundlichN", 0.);
@@ -199,7 +219,7 @@ public:
         auto kc_ = getParam<std::vector<Scalar>>("Soil.VanGenuchten.Ks");
         auto kc = kc_.at(0)/100./24./3600.; 
 
-        static const auto rhoW = useMoles ? rho_molar : rho_;
+        rhoW = useMoles ? rho_molar : rho_;
         smoothEps = smoothEpsRel * rhoW * kc;
         }
 
@@ -278,26 +298,27 @@ public:
 	 *
 	 * discretization dependent, e.g. called by BoxElementBoundaryTypes::boundaryTypes(...)
 	 * when?
+	 * either all BC use dirichlet, and then we can implement the real dirichlet BC
+	 * or we have a mixed case. Then we need to use teh neumann pseudo-dirichlet setup
 	 */
 	BoundaryTypes boundaryTypesAtPos(const GlobalPosition &globalPos) const {
-		BoundaryTypes bcTypes; ///pressureIdx, bcTopType_, bcSTopType_, ...
+		BoundaryTypes bcTypes;
 		bcTypes.setAllNeumann();
-        if (onUpperBoundary_(globalPos)) { // top or outer bc
-            if (bcTopType_ == constantPressure) {
-                bcTypes.setDirichlet(pressureIdx,0);
-            }
-            if (bcSTopType_[0] == constantConcentration) {
-                bcTypes.setDirichlet(soluteIdx,1);
-            }
-        }
-        if (onLowerBoundary_(globalPos)) { // top or outer bc
-            if (bcBotType_ == constantPressure) {
-                bcTypes.setDirichlet(pressureIdx,0);
-            }
-            if (bcSBotType_[0] == constantConcentration) {
-                bcTypes.setDirichlet(soluteIdx,1);
-            }
-        }
+
+		bool waterDirichlet = false;
+		bool soluteDirichlet = false;
+		if (onUpperBoundary_(globalPos)) { // top or outer bc
+			waterDirichlet  = (bcTopType_ == constantPressure);
+			soluteDirichlet = (bcSTopType_[0] == constantConcentration);
+		} else if (onLowerBoundary_(globalPos)) { // bot or inner bc
+			waterDirichlet  = (bcBotType_ == constantPressure);
+			soluteDirichlet = (bcSBotType_[0] == constantConcentration);
+		}
+
+		if (waterDirichlet && soluteDirichlet) { // pure Dirichlet face
+			bcTypes.setDirichlet(pressureIdx, conti0EqIdx);
+			bcTypes.setDirichlet(soluteIdx, transportEqIdx);
+		}
 		return bcTypes;
 	}
 
@@ -314,7 +335,7 @@ public:
             default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Dirichlet: unknown boundary type");
             }
             switch (bcSTopType_[0]) {
-            case constantConcentration: values[soluteIdx] = bcSTopValue_[0]*rho_; break;
+            case constantConcentration: values[soluteIdx] = bcSTopValue_[0]*concUnitConversion_/rhoW; break; // [kg/m3] or [mol/m3] -> mass or mole fraction
             default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Dirichlet: unknown boundary type");
             }
         } else if (onLowerBoundary_(globalPos)) { // bot bc
@@ -323,7 +344,7 @@ public:
             default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Dirichlet: unknown boundary type");
             }
             switch (bcSBotType_[0]) {
-            case constantConcentration: values[soluteIdx] = bcSBotValue_[0]*rho_; break;
+            case constantConcentration: values[soluteIdx] = bcSBotValue_[0]*concUnitConversion_/rhoW; break; // [kg/m3] or [mol/m3] -> mass or mole fraction
             default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Dirichlet: unknown boundary type");
             }
         }
@@ -374,7 +395,7 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
     GlobalPosition pos = scvf.center();
     const Scalar dz =100 * k_dz * std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]); //2 *// m->cm /* same boundary distance used in neumann() */;
     
-    static const auto rhoW = useMoles ? volVars.molarDensity(h2OIdx) : volVars.density(h2OIdx) ;
+    // static const auto rhoW = useMoles ? volVars.molarDensity(h2OIdx) : volVars.density(h2OIdx) ;
     double cm2m = 1./100. ; //[m/cm]
 	const Scalar unitConversion = cm2m; //something else needed? 
     if ((onUpperBoundary_(pos) && ((bcTopType_ == constantFlux) || (bcTopType_ == constantFluxCyl)|| (bcTopType_ == atmospheric)) ) ||
@@ -463,8 +484,12 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
             dI_dI[conti0EqIdx][0] += dfdpw * scvf.area() * volVars.extrusionFactor();
         } else{
 			
-       if (onUpperBoundary_(pos) && (bcTopType_ == constantPressure || bcTopType_ == dummyDirichlet)) {
-           derivativeMatrices[insideScvIdx][conti0EqIdx][0] += rhoW * kc / dz * dh_dpw * scvf.area() * volVars.extrusionFactor();
+       if (onUpperBoundary_(pos)) {
+           if (bcTopType_ == constantPressure || bcTopType_ == dummyDirichlet) {
+               derivativeMatrices[insideScvIdx][conti0EqIdx][0] += rhoW * kc / dz * dh_dpw * scvf.area() * volVars.extrusionFactor();
+           } else if (bcTopType_ == freeDrainage) { // df/dpw = rhoW * kc * dkrw/dpw
+               derivativeMatrices[insideScvIdx][conti0EqIdx][0] += rhoW * kc * dkrw_dpw * scvf.area() * volVars.extrusionFactor();
+           }
        } else if (onLowerBoundary_(pos)) {
            if (bcBotType_ == constantPressure || bcBotType_ == dummyDirichlet) {
                derivativeMatrices[insideScvIdx][conti0EqIdx][0] += rhoW * kc / dz * dh_dpw * scvf.area() * volVars.extrusionFactor();
@@ -501,7 +526,7 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
 			pos0 = pos[0]; 
 		}
 
-    static const auto rhoW = useMoles ? volVars.molarDensity(h2OIdx) : volVars.density(h2OIdx) ;
+    // static const auto rhoW = useMoles ? volVars.molarDensity(h2OIdx) : volVars.density(h2OIdx) ;
 		/*
 		 *  WATER
 		 */
@@ -627,6 +652,10 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
                     f = rhoW * kc * ((h - bcTopValues_[0]) / dz - gravityOn_)*pos0; // maximal inflow
                     break;
                 }
+				case freeDrainage: {
+					f = krw * kc * rhoW * pos0; // * 1 [m]
+					break;
+				}
 				default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Neumann (water) unknown type: "+std::to_string(bcTopType_));
 				}
 			} else if (onLowerBoundary_(pos)) { // bot bc
@@ -748,11 +777,11 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
 			switch (bcSTopType_[0]) {
 			case constantConcentration: {
 				GlobalPosition ePos = element.geometry().center();
-				Scalar dz = 2 * std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]);
+				Scalar dz = k_dz * std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]);
                 //static const Scalar d = getParam<Scalar>("Component.LiquidDiffusionCoefficient"); // m2 / s
 				//Scalar porosity = this->spatialParams().porosity(element);
 				Scalar de = volVars.effectiveDiffusionCoefficient(conti0EqIdx,soluteIdx,0);
-				flux[transportEqIdx] = de * (massOrMolFraction*rhoW-bcSTopValue_[0]*rhoW) / dz  * pos0 + f * massOrMolFraction;
+				flux[transportEqIdx] = de * (massOrMolFraction*rhoW-bcSTopValue_[0]*concUnitConversion_) / dz  * pos0 + f * massOrMolFraction;
 				break;
 
 			}
@@ -766,11 +795,18 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
 			}
 			case outflow: {
 				// std::cout << "f " << f << ", "  << volVars.massFraction(0, soluteIdx) << "=" << f*volVars.massFraction(0, soluteIdx) << "\n";
-				flux[transportEqIdx] = f * massOrMolFraction * pos0;
+				flux[transportEqIdx] = f * massOrMolFraction;//pos0 already in f
 				break;
 			}
 			case linear: {
-				flux[transportEqIdx] = vMax_ * massOrMolFraction * pos0;
+				flux[transportEqIdx] = kLin_ * massOrMolFraction*rhoW * pos0;
+				if(verbose >= 1)
+                        {
+                            std::cout << "onLowerBoundary_linear f "
+                            <<flux[transportEqIdx]
+                            <<" massOrMolFraction "<<massOrMolFraction
+                            << " rhoW "<<rhoW << " vMax_ "<< vMax_<< " pos0 "<< pos0  <<std::endl;
+                        }
 				break;
 			}
 			case michaelisMenten: {
@@ -798,9 +834,9 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
 		    }
 			case dummyDirichlet:{
 				GlobalPosition ePos = element.geometry().center();
-				Scalar dz = 2 * std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]);
+				Scalar dz = std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]);
 				Scalar de = volVars.effectiveDiffusionCoefficient(conti0EqIdx,soluteIdx,0);
-				flux[transportEqIdx] = de * (massOrMolFraction*rhoW-bcSTopValue_[0]*rhoW) / dz * pos0 + f * massOrMolFraction;
+				flux[transportEqIdx] = de * (massOrMolFraction*rhoW-bcSTopValue_[0]*concUnitConversion_) / dz * pos0 + f * massOrMolFraction;
 				break;
 		    }
 			default:
@@ -814,7 +850,7 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
                 //static const Scalar d = getParam<Scalar>("Component.LiquidDiffusionCoefficient"); // m2 / s
 				//Scalar porosity = this->spatialParams().porosity(element);
 				Scalar de = volVars.effectiveDiffusionCoefficient(conti0EqIdx,soluteIdx,0);
-				flux[transportEqIdx] =de * (massOrMolFraction*rhoW-bcSBotValue_[0]*rhoW) / dz  * pos0 + f * massOrMolFraction;
+				flux[transportEqIdx] =de * (massOrMolFraction*rhoW-bcSBotValue_[0]*concUnitConversion_) / dz  * pos0 + f * massOrMolFraction;
 				// std::cout << d*1.e9 << ", "<< de*1.e9 << ", " << volVars.massFraction(0, soluteIdx) << ", " << bcSBotValue_ << ", " << flux[transportEqIdx]*1.e9  << "\n";
 				break;
 			}
@@ -841,7 +877,14 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
 				break;
 			}
 			case linear: {
-				flux[transportEqIdx] = vMax_ * massOrMolFraction * pos0;
+				flux[transportEqIdx] = kLin_ * massOrMolFraction*rhoW * pos0;
+				if(verbose >= 1)
+                        {
+                            std::cout << "onLowerBoundary_linear f "
+                            <<flux[transportEqIdx]
+                            <<" massOrMolFraction "<<massOrMolFraction
+                            << " rhoW "<<rhoW << " vMax_ "<< vMax_<< " pos0 "<< pos0  <<std::endl;
+                        }
 				break;
 			}
 			case michaelisMenten: {
@@ -869,7 +912,7 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
 				GlobalPosition ePos = element.geometry().center();
 				Scalar dz = std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]);
 				Scalar de = volVars.effectiveDiffusionCoefficient(conti0EqIdx,soluteIdx,0);
-				flux[transportEqIdx] =de * (massOrMolFraction*rhoW-bcSBotValue_[0]*rhoW) / dz * pos0 + f * massOrMolFraction;
+				flux[transportEqIdx] =de * (massOrMolFraction*rhoW-bcSBotValue_[0]*concUnitConversion_) / dz * pos0 + f * massOrMolFraction;
 				break;
 			}
 			default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Neumann (solute): unknown error");
@@ -1122,7 +1165,7 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
     // for perirhizal model:
     // factor by which to multiply the distance between the center of the inner cell
     // see @neumann()
-    Scalar k_dz = 2;// [-]
+    Scalar k_dz = 1;// [-]
     
     Scalar smoothEps = 1e-7;
     Scalar smoothEpsRel = 1e-2;
@@ -1186,11 +1229,16 @@ private:
 	Scalar vMax_; // Michaelis Menten Parameter [kg m-2 s-1]
 	Scalar km_;  // Michaelis Menten Parameter  [kg m-3]
 	Scalar sigma_;// 1 for passive transport, 0 for active transport
+	Scalar kLin_; //linear uptake rate [m s-1]
 
 	Scalar b_; // buffer power
 	Scalar freundlichK_; // Freundlich parameters
 	Scalar freundlichN_;
 	Scalar bulkDensity_ = 1.4; // TODO check with Mai, buffer power (1+b) or b
+	Scalar rhoW;
+	// Soil.BC.Top/Bot.CValue is a concentration [g/cm3 water] or [mol/cm3 water] (constantConcentration, dummyDirichlet)
+	// or a flux [g/(cm2 day)] or [mol/(cm2 day)] (constantFlux, constantFluxCyl)
+	static constexpr Scalar concUnitConversion_ = useMoles ? 1.e6 : 1.e3; // g/cm3 -> kg/m3, mol/cm3 -> mol/m3
 
 };
 

@@ -71,8 +71,8 @@ using RichardsNCCylFoamProblem = Dumux::Richards1P2CProblem<RNCCFoamMolTT>;
 
 
 PYBIND11_MODULE(rosi_richardsnc_cylMol, m) {
-    init_solverbase<RichardsNCCylFoamProblem, RichardsNCCylMolFoamAssembler, RichardsNCCylFoamLinearSolver, 1 /*dimension*/>(m, "BaseRichardsNCCylMolFoam");
-    init_richards_cyl<RichardsNCCylFoamProblem, RichardsNCCylMolFoamAssembler, RichardsNCCylFoamLinearSolver, 1 /*dimension*/>(m, "RichardsNCCylMolFoam");
+    init_solverbase<RichardsNCCylFoamProblem, RichardsNCCylMolFoamAssembler, RichardsNCCylFoamLinearSolver, 1 /*dimension*/>(m, "BaseRichardsNCCylFoamMol");
+    init_richards_cyl<RichardsNCCylFoamProblem, RichardsNCCylMolFoamAssembler, RichardsNCCylFoamLinearSolver, 1 /*dimension*/>(m, "RichardsNCCylFoamMol");
     init_solverbase<RichardsNCCylFoamProblem, RichardsNCCylMolFoamAssemblerAna, RichardsNCCylFoamLinearSolverAna, 1 /*dimension*/>(m, "BaseRichardsNCCylFoamMolAna");
     init_richards_cyl<RichardsNCCylFoamProblem, RichardsNCCylMolFoamAssemblerAna, RichardsNCCylFoamLinearSolverAna, 1 /*dimension*/>(m, "RichardsNCCylFoamMolAna");
 }

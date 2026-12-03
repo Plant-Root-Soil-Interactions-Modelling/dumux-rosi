@@ -155,12 +155,14 @@ class RichardsWrapper(SolverWrapper):
             elif type_top == "constantFluxCyl" or type_top == "fluxCyl":
                 t = 3
             elif type_top == "atmospheric":
-                t = 4  
+                t = 4
+            elif type_top == "freeDrainage" or type_top == "free":  # outflow K(h) [cm/day], e.g. outer face of a cylindrical model, value_top is ignored
+                t = 5
             elif type_top == "noflux" or type_top == "noFlux" or type_top == "no-flux":
                 t = 2
                 assert value_top == 0., "setTopBC: value_top must be zero in case of no flux"
             else:
-                raise Exception('richards.setTopBC(): Top type should be "constantPressure", "constantFlux", constantCyl", "noFlux", or "atmospheric" unknown top type {}'.format(type_top))
+                raise Exception('richards.setTopBC(): Top type should be "constantPressure", "constantFlux", constantCyl", "noFlux", "freeDrainage", or "atmospheric" unknown top type {}'.format(type_top))
             type_top = t
 
         if self.checkProblemInitialized(throwError = False):
