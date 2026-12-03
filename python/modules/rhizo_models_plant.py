@@ -748,10 +748,10 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
         idSegs = set(self.cell2seg[cellId])  # Convert idSegs to a set
 
         # Perform intersection and convert to a sorted numpy array
-        idCyls = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx))))
+        idCyls = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx)), dtype = int))
 
         if getidCylsAll:
-            idCylsAll = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx_all))))  # Get the newest segments at the end
+            idCylsAll = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx_all)), dtype = int))  # Get the newest segments at the end
             if doSum:
                 return len(idCylsAll), idCyls
             return idCylsAll, idCyls
