@@ -88,8 +88,8 @@ using RichardsUGProblem = Dumux::Richards1P2CProblem<RUGTT>;
 
 
 PYBIND11_MODULE(rosi_richardsnc, m) {
-    init_solverbase<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSPanalytic");
-    init_richards<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "RichardsNCSPanalytic");
+    init_solverbase<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSPAna");
+    init_richards<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "RichardsNCSPAna");
 	
 	init_solverbase<RichardsNCSPProblem, RichardsNCSPAssemblerNum, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSP");
     init_richards<RichardsNCSPProblem, RichardsNCSPAssemblerNum, RichardsNCSPLinearSolver>(m, "RichardsNCSP");

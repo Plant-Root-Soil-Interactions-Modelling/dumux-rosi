@@ -1,1 +1,4 @@
-This folder will inlcude python unit tests, of libraries and python (modules from cpp/ and python/)
+This folder will include python tests, of libraries and python (modules from cpp/ and python/)
+- test_cyl_*** : comparision with comsol for different BCs
+- comsol files: folder with the file used to run the comsol simulations (version 6.4)
+- data: comsol outputs

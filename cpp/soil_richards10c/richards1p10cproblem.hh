@@ -392,7 +392,7 @@ public:
 			
 			
 			componentInput_.at(i).setVariableScale(1./(24.*60.*60.)); //day-> s  
-			Scalar g2kg = 1/1000 ;
+			Scalar g2kg = 1./1000. ;
 			Scalar m2_2_cm2 = 10000;
 			Scalar unitConversion = useMoles ? m2_2_cm2 : m2_2_cm2 * g2kg; //something else needed? 
 			componentInput_.at(i).setFunctionScale(unitConversion/(24.*60.*60.)); // g/(cm2 day) or mol/(cm2 day)  -> kg/(m²*s) or mol/(m²*s) 
@@ -813,8 +813,10 @@ public:
 		 *  WATER
 		 */
 		double f = 0.; // return value [kg m-2 s-1)] or [mol m-2 s-1]
-		int pos0 = 1;
-		if(dimWorld == 1){pos0 =pos[0]; }
+		double pos0 = 1;
+		if((dimWorld == 1)&&(!this->spatialParams().useExtrusion)){
+			pos0 = pos[0]; 
+		}
 		if ( onUpperBoundary_(pos) || onLowerBoundary_(pos) ) {
 
 			Scalar s = volVars.saturation(h2OIdx);
@@ -1024,7 +1026,7 @@ public:
 				}
 				case outflowCyl: {
 					// std::cout << "f " << f << ", "  << volVars.massFraction(0, i) << "=" << f*volVars.massFraction(0, i) << "\n";
-					flux[i] = f * massOrMolFraction *pos0;
+					flux[i] = f * massOrMolFraction;
 					break;
 				}
 				case managed: {
@@ -1088,7 +1090,7 @@ public:
 				}
 				case outflowCyl: {
 					// std::cout << "f " << f << ", "  << volVars.massFraction(0, i) << "=" << f*volVars.massFraction(0, i) << "\n"; rho_
-					flux[i] = f * massOrMolFraction*pos0;
+					flux[i] = f * massOrMolFraction;
 					break;
 				}
 				default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Neumann (solute): unknown error");
