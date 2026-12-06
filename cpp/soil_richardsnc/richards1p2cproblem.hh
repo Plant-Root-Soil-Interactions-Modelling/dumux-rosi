@@ -1166,9 +1166,10 @@ void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
     // factor by which to multiply the distance between the center of the inner cell
     // see @neumann()
     Scalar k_dz = 1;// [-]
-    
-    Scalar smoothEps = 1e-7;
-    Scalar smoothEpsRel = 1e-2;
+    // smooting to avoid a sharp cut when the limiting flux is reached
+    Scalar smoothEps = 0;// example of acceptable/possible small value: 1e-7;
+    Scalar smoothEpsRel = 0;// example of acceptable/possible small value:1e-2;
+
 	Scalar rho_ = 1.e3; //FluidSystem::H2O::liquidDensity(0,0); //1.e3; // kg / m^3 (for type conversions)
 	Scalar rho_molar = 1.e3/18e-3;//FluidSystem::H2O::liquidMolarDensity(0,0); // mol water / m^3 (for type conversions)
     
