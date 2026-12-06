@@ -37,6 +37,7 @@ namespace TTag { // Create new type tags
 struct RichardsTT { using InheritsFrom = std::tuple<Richards5C>; }; // defaults,  <dumux/porousmediumflow/richardsCylindrical1d/model.hh>
 struct RichardsNCCylFoamTT { using InheritsFrom = std::tuple<RichardsTT>; }; // Foam grid
 struct RichardsNCCylFoamCC { using InheritsFrom = std::tuple<RichardsNCCylFoamTT, CCTpfaModel>; };
+struct RichardsNCCylFoamCCAnaFull { using InheritsFrom = std::tuple<Richards5CAnalytic, RichardsNCCylFoamCC>; }; // all equations with analytic derivatives
 
 };
 
@@ -67,12 +68,22 @@ using RichardsNCCylFoamLinearSolverAna = Dumux::AMGBiCGSTABIstlSolver<Dumux::Lin
 	Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCCylFoamAssemblerAna>>;
 using RichardsNCCylFoamProblem = Dumux::Richards1P5CProblem<RNCCFoamTT>;
 
+// all equations (water, solute, solid components) with analytic derivatives (source derivatives not implemented yet)
+using RNCCFoamTTAnaFull = Dumux::Properties::TTag::RichardsNCCylFoamCCAnaFull;
+using GridGeometryRNCCFoamTTAnaFull = Dumux::GetPropType<RNCCFoamTTAnaFull, Dumux::Properties::GridGeometry>;
+using RichardsNCCylFoamAssemblerAnaFull = Dumux::FVAssembler<RNCCFoamTTAnaFull, Dumux::DiffMethod::analytic>;
+using RichardsNCCylFoamLinearSolverAnaFull = Dumux::AMGBiCGSTABIstlSolver<Dumux::LinearSolverTraits<GridGeometryRNCCFoamTTAnaFull>,
+	Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCCylFoamAssemblerAnaFull>>;
+using RichardsNCCylFoamProblemAnaFull = Dumux::Richards1P5CProblem<RNCCFoamTTAnaFull>;
+
 
 PYBIND11_MODULE(rosi_richards5c_cyl, m) {
     init_solverbase<RichardsNCCylFoamProblem, RichardsNCCylFoamAssembler, RichardsNCCylFoamLinearSolver, 1 /*dimension*/>(m, "BaseRichards5CCylFoam");
     init_richards_5cyl<RichardsNCCylFoamProblem, RichardsNCCylFoamAssembler, RichardsNCCylFoamLinearSolver, 1 /*dimension*/>(m, "Richards5CCylFoam");
 	init_solverbase<RichardsNCCylFoamProblem, RichardsNCCylFoamAssemblerAna, RichardsNCCylFoamLinearSolverAna, 1 /*dimension*/>(m, "BaseRichards5CCylFoamAna");
     init_richards_cyl<RichardsNCCylFoamProblem, RichardsNCCylFoamAssemblerAna, RichardsNCCylFoamLinearSolverAna, 1 /*dimension*/>(m, "Richards5CCylFoamAna");
+	init_solverbase<RichardsNCCylFoamProblemAnaFull, RichardsNCCylFoamAssemblerAnaFull, RichardsNCCylFoamLinearSolverAnaFull, 1 /*dimension*/>(m, "BaseRichards5CCylFoamAnaFull");
+    init_richards_5cyl<RichardsNCCylFoamProblemAnaFull, RichardsNCCylFoamAssemblerAnaFull, RichardsNCCylFoamLinearSolverAnaFull, 1 /*dimension*/>(m, "Richards5CCylFoamAnaFull");
 }
 
 #endif

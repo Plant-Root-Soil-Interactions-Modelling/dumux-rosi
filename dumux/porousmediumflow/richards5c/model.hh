@@ -82,7 +82,7 @@ namespace Dumux {
  * \tparam nComp the number of components to be considered.
  * \tparam useMol whether to use mass or mole balances
  */
-template<int nComp, bool useMol, int nCompS, int repCompEqIdx = nComp>
+template<int nComp, bool useMol, int nCompS, int repCompEqIdx = nComp, int nEqAnalytic = 1>
 struct Richards5CModelTraits
 {
     using Indices = RichardsNCIndices;
@@ -102,6 +102,10 @@ struct Richards5CModelTraits
 
     static constexpr bool useMoles() { return true;}//useMol; }
     static constexpr ReferenceSystemFormulation getReferenceSystemFormulation() { return ReferenceSystemFormulation::molarAveraged;}
+
+    //! number of equations (the first ones) with analytic derivatives, see Detail::NumEqAnalytic (dumux/assembly/numeqanalytic.hh)
+    //! 1: water analytic, solutes numeric (default, "mixed"); numEq(): all equations analytic (type tag Richards5CAnalytic)
+    static constexpr int numEqAnalytic() { return nEqAnalytic; }
 	
 };
 
@@ -142,6 +146,9 @@ namespace Properties {
 namespace TTag {
 struct Richards5C { using InheritsFrom = std::tuple<PorousMediumFlow>; };
 struct Richards5CNI { using InheritsFrom = std::tuple<Richards5C>; };
+//! mixin: all equations (water, solute and solid components) with analytic derivatives,
+//! use as first entry of InheritsFrom, e.g. std::tuple<Richards5CAnalytic, MyRichards5CTypeTag>
+struct Richards5CAnalytic {};
 } // end namespace TTag
 //////////////////////////////////////////////////////////////////
 // Property tags
@@ -160,6 +167,21 @@ private:
 public:
     using type = Richards5CModelTraits<FluidSystem::numComponents, getPropValue<TypeTag, Properties::UseMoles>(), 
 											SolidSystem::numComponents,getPropValue<TypeTag, Properties::ReplaceCompEqIdx>()>;
+};
+//! all equations with analytic derivatives
+template<class TypeTag>
+struct BaseModelTraits<TypeTag, TTag::Richards5CAnalytic>
+{
+private:
+    using FluidSystem = GetPropType<TypeTag, Properties::FluidSystem>;
+    using SolidSystem = GetPropType<TypeTag, Properties::SolidSystem>;
+    static constexpr int nComp = FluidSystem::numComponents;
+    static constexpr int nCompS = SolidSystem::numComponents;
+    using MixedTraits = Richards5CModelTraits<nComp, getPropValue<TypeTag, Properties::UseMoles>(),
+                                             nCompS, getPropValue<TypeTag, Properties::ReplaceCompEqIdx>()>;
+public:
+    using type = Richards5CModelTraits<nComp, getPropValue<TypeTag, Properties::UseMoles>(),
+                                       nCompS, getPropValue<TypeTag, Properties::ReplaceCompEqIdx>(), MixedTraits::numEq()>;
 };
 template<class TypeTag>
 struct ModelTraits<TypeTag, TTag::Richards5C> { using type = GetPropType<TypeTag, Properties::BaseModelTraits>; };

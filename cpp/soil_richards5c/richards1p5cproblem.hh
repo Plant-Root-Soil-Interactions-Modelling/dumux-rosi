@@ -8,6 +8,9 @@
 #include <dumux/common/boundarytypes.hh>
 #include <dumux/common/numeqvector.hh>
 #include <dumux/discretization/method.hh>
+#include <dumux/discretization/extrusion.hh>
+#include <dumux/assembly/numeqanalytic.hh>
+#include <dumux/material/fluidmatrixinteractions/diffusivitymillingtonquirk.hh>
 
 #include "../soil_richards/richardsparams.hh"
 
@@ -73,6 +76,9 @@ public:
 																   
 	using EffectiveDiffusivityModel = GetPropType<TypeTag, Properties::EffectiveDiffusivityModel>;
 	static constexpr bool isBox = FVGridGeometry::discMethod == DiscretizationMethods::box;
+	// number of equations with analytic derivatives (1: water only, otherwise all), see Detail::NumEqAnalytic
+	static constexpr int numEqAnalytic_ = Detail::NumEqAnalytic<GetPropType<TypeTag, Properties::ModelTraits>>::value;
+	static constexpr bool isMillingtonQuirk_ = std::is_same_v<EffectiveDiffusivityModel, DiffusivityMillingtonQuirk<Scalar>>;
 
 	
 	
@@ -125,7 +131,8 @@ public:
 		linear = 7,
 		michaelisMenten = 8,
 		managed = 9,
-		outflowCyl = 10
+		outflowCyl = 10,
+		dummyDirichlet = 11 // Robin (pseudo-Dirichlet) flux, also on faces where all BCs are Dirichlet
 	};
 
 	enum GridParameterIndex {
@@ -207,7 +214,7 @@ public:
 													0., this->spatialParams().layerIFF()); // kg/kg or mol/mol soil
 				if (bcSTopType_.at(i - soluteIdx)==managed) {
 					componentInput_.at(i) = InputFileFunction(std::to_string(i)+".Component.Managed", "Input", "Time", 0.); // cm/day (day)
-					Scalar g2kg = 1/1000 ;
+					Scalar g2kg = 1./1000. ;
 					Scalar m2_2_cm2 = 10000;
 					Scalar unitConversion = useMoles ? m2_2_cm2 : m2_2_cm2 * g2kg; //something else needed? 
 					componentInput_.at(i).setFunctionScale(unitConversion/(24.*60.*60.)); // g/(cm2 day) or mol/(cm2 day)  -> kg/(m²*s) or mol/(m²*s) 
@@ -223,6 +230,15 @@ public:
 
 		criticalPressure_ = getParam<double>("Soil.CriticalPressure", -1.e4); // cm
 		criticalPressure_ = getParam<double>("Climate.CriticalPressure", criticalPressure_); // cm
+
+		// smoothing of the limitation of the water fluxes (constantFlux, constantFluxCyl, atmospheric) by the maximal in- or outflow
+		smoothEpsRel_ = getParam<Scalar>("Problem.smoothEpsRel", smoothEpsRel_);
+		{
+			const auto ks = getParam<std::vector<Scalar>>("Soil.VanGenuchten.Ks"); // [cm/day]
+			const Scalar kc = ks.at(0)/100./24./3600.; // [m/s]
+			const Scalar rhoW = useMoles ? rho_molar : rho_;
+			smoothEps_ = smoothEpsRel_ * rhoW * kc; // [mol m-2 s-1] or [kg m-2 s-1]
+		}
 		sourceSlope = getParam<double>("Soil.SourceSlope", -1.); // cm, negative value disables regularisation
 		
 		double m3_2_cm3 = 1e6;// cm3/m3
@@ -460,6 +476,46 @@ public:
 		return 1.;
 	}
 
+	/**
+	 * Derivative of computeCSS1 w.r.t. C_S_W [mol/m3 soil / (mol/m3 water)] (for the analytic Jacobian)
+	 */
+	double computeDCSS1_dCSW(double bulkSoilDensity, double C_S_W, int dofIndex) const
+	{
+		if (((source_[2] != nullptr)&&(source_[2]->at(dofIndex) != 0.))||(C_S_W <= 0)) { return 0.;}
+		switch(css1Function) {
+		  case 1: // langmuir: CSSmax*C/(k+C)
+			return CSSmax*k_sorp/((k_sorp+C_S_W)*(k_sorp+C_S_W));
+		  case 2: // freundlich: rho_b*K*C^n
+			return bulkSoilDensity * freundlichK_*freundlichN_*std::pow(C_S_W, freundlichN_ - 1.);
+		  case 4: // linear: b*C
+			return b_;
+		  case 5: // kads*C*CSSmax/(kads*C + kdes)
+			return kads*CSSmax*kdes/((kads * C_S_W + kdes)*(kads * C_S_W + kdes));
+		  default: // 0 (none), 3 and 9 (only pde)
+			return 0.;
+		}
+	}
+
+	/**
+	 * Derivative of the sorbed amount b(x)*rho*x w.r.t. the mole fraction x (for the analytic Jacobian)
+	 * with b from bufferPower(): b*rho*x = CSS1(C_S_W), C_S_W = rho*x  =>  d/dx = rho * dCSS1/dC_S_W
+	 * 0 where bufferPower() is 0 (C_S_W <= 0, C_S_S2 > 0, or a CSS2 source in this cell)
+	 *
+	 * used by the analytic storage derivative in richards5c/localresidual.hh
+	 */
+	Scalar sorbedStorageDerivative(const VolumeVariables& volVars, int compIdx, int dofIndex) const {
+		if (compIdx != soluteIdx) {
+			return 0.;
+		}
+		const double rhoW = massOrMoleDensity(volVars, h2OIdx, true);
+		const double C_S_W = rhoW * std::max(massOrMoleFraction(volVars,h2OIdx, compIdx, true), 0.);//mol C/m3 soil water
+		const double C_S_S2 = std::max(massOrMoleFraction(volVars,0, CSS2Idx - numFluidComps, false), 0.);
+		if((C_S_W <= 0)||(C_S_S2>0.)){return 0.;} // same as computeB()
+		const double solidDensity = massOrMoleDensity(volVars, SolidSystem::mainCompIdx , false);
+		const double bulkSoilDensity = solidDensity * (1. - volVars.porosity());
+		return rhoW * computeDCSS1_dCSW(bulkSoilDensity, C_S_W, dofIndex);
+	}
+
     std::function<double(double,double)> computeDtCSS2 =
         std::bind(&Richards1P5CProblem::computeDtCSS2_, this, std::placeholders::_1, std::placeholders::_2); 
         
@@ -532,39 +588,36 @@ public:
 	 * @copydoc FVProblem::boundaryTypesAtPos
 	 *
 	 * discretization dependent, e.g. called by BoxElementBoundaryTypes::boundaryTypes(...)
-	 * when?
+	 *
+	 * Same as the 1p2c problem: either all boundary conditions of the face are Dirichlet
+	 * (water: constantPressure, and every fluid solute: constantConcentration), then we use the real Dirichlet BC,
+	 * or we have a mixed case, then all equations are Neumann and constantPressure / constantConcentration
+	 * are applied as Robin (pseudo-Dirichlet) fluxes in neumann().
+	 * The solid components have no boundary flux, their boundary types are ignored
+	 * (on a pure Dirichlet face they are set to Dirichlet as well, CC-TPFA does not allow mixed faces).
+	 * dummyDirichlet always uses the Robin (pseudo-Dirichlet) flux.
 	 */
 	BoundaryTypes boundaryTypesAtPos(const GlobalPosition &globalPos) const {
-		BoundaryTypes bcTypes; ///pressureIdx, bcTopType_, bcSTopType_, ...
+		BoundaryTypes bcTypes;
 		bcTypes.setAllNeumann();
-        if (onUpperBoundary_(globalPos)) { // top, bot, or outer bc
-            if (bcTopType_ == constantPressure) {
-                bcTypes.setDirichlet(pressureIdx);
-			 
-														  
-												  
-            }
-			for(int i = soluteIdx; i<numComponents_;i++)//solutes
-			{
-				if (bcSTopType_.at(i - soluteIdx) == constantConcentration) 
-				{
-					bcTypes.setDirichlet(i);
-				}
+
+		bool waterDirichlet = false;
+		bool soluteDirichlet = true;
+		if (onUpperBoundary_(globalPos)) { // top or outer bc
+			waterDirichlet = (bcTopType_ == constantPressure);
+			for (int i_s = 0; i_s < numFluidSolutes; i_s++) {
+				soluteDirichlet = soluteDirichlet && (bcSTopType_.at(i_s) == constantConcentration);
 			}
-            
-        } else if (onLowerBoundary_(globalPos)) { // top, bot, or outer bc
-            if (bcBotType_ == constantPressure) {
-                bcTypes.setDirichlet(pressureIdx);//,conti0EqIdx
-            }
-			for(int i = soluteIdx; i<numComponents_;i++)//solutes
-			{
-				if (bcSBotType_.at(i - soluteIdx) == constantConcentration) 
-				{
-					bcTypes.setDirichlet(i);
-				}
+		} else if (onLowerBoundary_(globalPos)) { // bot or inner bc
+			waterDirichlet = (bcBotType_ == constantPressure);
+			for (int i_s = 0; i_s < numFluidSolutes; i_s++) {
+				soluteDirichlet = soluteDirichlet && (bcSBotType_.at(i_s) == constantConcentration);
 			}
-            
-        }
+		}
+
+		if (waterDirichlet && soluteDirichlet) { // pure Dirichlet face
+			bcTypes.setAllDirichlet();
+		}
 		return bcTypes;
 	}
 
@@ -572,44 +625,93 @@ public:
      * \copydoc FVProblem::dirichletAtPos
      *
      * dirchlet(...) is called by the local assembler, e.g. BoxLocalAssembler::evalDirichletBoundaries
+     * only used on pure Dirichlet faces (see boundaryTypesAtPos)
+     * Soil.BC.Top/Bot.C<i>Value is a mole (or mass) fraction (same as in neumann())
+     * the solid components have no boundary flux, their value is not used (set to 0)
      */
     PrimaryVariables dirichletAtPos(const GlobalPosition &globalPos) const {
-		DUNE_THROW(Dune::InvalidStateException, "Do not use Dirichlet BC please");
-        PrimaryVariables values;
-        if (onUpperBoundary_(globalPos)) 
-		{ // top bc
-            switch (bcTopType_) 
-			{
-				case constantPressure: values[pressureIdx] = toPa_(bcTopValues_[pressureIdx]); break;
-				default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Dirichlet: unknown boundary type");
+        PrimaryVariables values(0.0);
+        if (onUpperBoundary_(globalPos)) { // top bc
+            switch (bcTopType_) {
+            case constantPressure: values[pressureIdx] = toPa_(bcTopValues_[pressureIdx]); break;
+            default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Dirichlet: unknown boundary type");
             }
-			for(int i = soluteIdx; i<numComponents_;i++)//solutes
-			{
-				switch (bcSTopType_.at(i - soluteIdx)) 
-				{
-					case constantConcentration: values[i] = bcSTopValue_.at(i - soluteIdx)*rho_; break;
-					default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Dirichlet: unknown boundary type");
-				}
+            for (int i_s = 0; i_s < numFluidSolutes; i_s++) {
+                switch (bcSTopType_.at(i_s)) {
+                case constantConcentration: values[i_s + 1] = bcSTopValue_.at(i_s); break;
+                default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Dirichlet (solute): unknown boundary type");
+                }
             }
-        } else if (onLowerBoundary_(globalPos)) 
-		{ // bot bc
-            switch (bcBotType_) 
-			{
-				case constantPressure: values[pressureIdx] = toPa_(bcBotValues_[pressureIdx]); break;
-				default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Dirichlet: unknown boundary type");
+        } else if (onLowerBoundary_(globalPos)) { // bot bc
+            switch (bcBotType_) {
+            case constantPressure: values[pressureIdx] = toPa_(bcBotValues_[pressureIdx]); break;
+            default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Dirichlet: unknown boundary type");
             }
-			for(int i = soluteIdx; i<numComponents_;i++)//solutes
-			{
-				switch (bcSBotType_.at(i - soluteIdx)) 
-				{
-					case constantConcentration: values[i] = bcSBotValue_.at(i - soluteIdx)*rho_; break;
-					default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Dirichlet: unknown boundary type");
-				}
+            for (int i_s = 0; i_s < numFluidSolutes; i_s++) {
+                switch (bcSBotType_.at(i_s)) {
+                case constantConcentration: values[i_s + 1] = bcSBotValue_.at(i_s); break;
+                default: DUNE_THROW(Dune::InvalidStateException, "Bottom boundary type Dirichlet (solute): unknown boundary type");
+                }
             }
         }
-        // values.setState(Indices::bothPhases); /// <--?????
         return values;
     }
+
+	/*!
+	 * \brief Smooth positive part P(x) ~ max(x, 0), C2 on [-eps, eps], exact outside (same as the 1p2c problem)
+	 */
+	static Scalar smoothPositivePart_(Scalar x, Scalar eps) {
+		const Scalar y = x / eps;
+		if (y <= -1.0) return 0.0;
+		if (y >= 1.0) return x;
+		return (-y * y * y * y / 16.0 + 3.0 * y * y / 8.0 + y / 2.0 + 3.0 / 16.0) * eps;
+	}
+
+	//! dP/dx as a function of y = x / eps
+	static Scalar smoothPositivePartDerivative_(Scalar y) {
+		if (y <= -1.0) return 0.0;
+		if (y >= 1.0) return 1.0;
+		return -y * y * y / 4.0 + 3.0 * y / 4.0 + 0.5;
+	}
+
+	/*!
+	 * \brief limitation of the prescribed water flux f by the maximal inflow imax (f < 0) or outflow omax (f > 0)
+	 * sharp (std::max / std::min) if smoothEps_ <= 0, otherwise smoothed over a band of width smoothEps_
+	 * (Problem.smoothEpsRel * rhoW * Ks), same as the 1p2c problem
+	 */
+	Scalar smoothMax_(Scalar f, Scalar imax) const {
+		return (smoothEps_ <= 0.0) ? std::max(f, imax) : imax + smoothPositivePart_(f - imax, smoothEps_);
+	}
+	Scalar smoothMin_(Scalar f, Scalar omax) const {
+		return (smoothEps_ <= 0.0) ? std::min(f, omax) : f - smoothPositivePart_(f - omax, smoothEps_);
+	}
+
+	/*!
+	 * \brief Robin (pseudo-Dirichlet) water flux [mol m-2 s-1] (without pos0), same as a TPFA Dirichlet face:
+	 * f = rhoW * kc * krw_up * ((h - hBC) / dz - g), > 0: outflow, < 0: inflow
+	 * krw is upwinded: krw of the cell for outflow, krw at the boundary head hBC for inflow
+	 * h, hBC, dz in [cm]
+	 */
+	Scalar robinWaterFlux_(const Element& element, Scalar rhoW, Scalar kc, Scalar krw, Scalar h, Scalar hBC, Scalar dz) const {
+		const Scalar f = rhoW * kc * ((h - hBC) / dz - gravityOn_);
+		if (f < 0) { // inflow: water comes from the boundary
+			return f * krwAtHead_(element, hBC);
+		}
+		return f * krw; // outflow: water comes from the cell
+	}
+
+	//! relative permeability at the pressure head h [cm] (material law of the element)
+	Scalar krwAtHead_(const Element& element, Scalar h) const {
+		const PcKrSwCurve materialLaw_ = materialLaw(element);
+		return materialLaw_.krw(materialLaw_.sw(pRef_ - toPa_(h)));
+	}
+
+	PcKrSwCurve materialLaw(const Element& element) const {
+	    const BasicParams& basicParams = this->spatialParams().basicParams(element);
+	    const EffToAbsParams& effToAbsParams = this->spatialParams().effToAbsParams(element);
+	    const RegularizationParams& regularizationParams = this->spatialParams().regularizationParams(element);
+	    return PcKrSwCurve(basicParams, effToAbsParams, regularizationParams);
+	}
 
 	
    /*!
@@ -659,20 +761,25 @@ public:
 			double unitConversion = cm2m; //something else needed? 
 			if (onUpperBoundary_(pos)) { // top bc
 				switch (bcTopType_) {
-                case constantPressure: {
-                    f = rhoW * kc * ((h - bcTopValues_[pressureIdx]) / dz - gravityOn_)*pos0 *unitConversion; // maximal inflow
-                    //std::cout << "!";
+                case constantPressure:
+                case dummyDirichlet: {
+                    // Robin (pseudo-Dirichlet): same as a TPFA Dirichlet face, krw is upwinded
+                    f = robinWaterFlux_(element, rhoW, kc, krw, h, bcTopValues_[pressureIdx], dz) * pos0;
+                    if(verbose >= 2)
+                    {
+                        std::cout << "onUpperBoundary_constantPressure f "<<f<<std::endl;
+                    }
                     break;
                 }
 				case constantFlux: { // with switch for maximum in- or outflow
 					f = -bcTopValues_[pressureIdx]*rhoW/(24.*60.*60.) * unitConversion; // cm/day -> kg/(m²*s) or mol/(m²*s)
 					if (f < 0) { // inflow
 						Scalar imax = rhoW * kc * ((h - 0.) / dz - gravityOn_); // maximal inflow
-						f = std::max(f, imax)*pos0;
+						f = smoothMax_(f, imax)*pos0;
 					} else { // outflow
                     // mol/m2/s = mol/m3 * m/s * - * (cm -cm )/cm
 						Scalar omax = rhoW * krw * kc * ((h - criticalPressure_) / dz - gravityOn_); // maximal outflow (evaporation)
-						f = std::min(f, omax)*pos0;
+						f = smoothMin_(f, omax)*pos0;
 					}
 					break;
 				}
@@ -685,7 +792,7 @@ public:
 					
 					//kg/m3 * m2 
 						Scalar imax = rhoW * kc * ((h - 0.) / dz - gravityOn_); // maximal inflow
-						f = std::max(f, imax)*pos0;
+						f = smoothMax_(f, imax)*pos0;
                         if ((f!= 0)&&verbose)
 						{
 							std::cout<<"onupperBoundary_constantFluxCyl, f: "<<bcTopValues_[pressureIdx]<<" "<<
@@ -702,7 +809,7 @@ public:
                             <<", f: "<<f<<", omax: "<<omax<<", std::min(f, omax): "<<(std::min(f, omax))
 							<<", krw: "<<krw<<", kc: "<<kc<<", h: "<<h<<" pos[0] "<<pos[0]<<" dz "<<dz<<std::endl;
 						}
-						f = std::min(f, omax)*pos0;
+						f = smoothMin_(f, omax)*pos0;
 					}
 					break;
 				}
@@ -710,31 +817,39 @@ public:
 					Scalar prec = -componentInput_[h2OIdx].f(time_);//-precipitation_.f(time_);
 					if (prec < 0) { // precipitation
 						Scalar imax = rhoW * kc * ((h - 0.) / dz - gravityOn_); // maximal infiltration
-						f = std::max(prec, imax)*pos0;
+						f = smoothMax_(prec, imax)*pos0;
 					} else { // evaporation
 						Scalar emax = rhoW * krw * kc * ((h - criticalPressure_) / dz - gravityOn_); // maximal evaporation
-						f = std::min(prec, emax)*pos0;
+						f = smoothMin_(prec, emax)*pos0;
 					}
+					break;
+				}
+				case freeDrainage: { // same as at the bottom (outflow driven by gravity, unit gradient)
+					f = krw * kc * rhoW *pos0; // * 1 [m]
 					break;
 				}
 				default: DUNE_THROW(Dune::InvalidStateException, "Top boundary type Neumann (water) unknown type: "+std::to_string(bcTopType_));
 				}
 			} else if (onLowerBoundary_(pos)) { // bot bc
 				switch (bcBotType_) {
-                case constantPressure: {
-                    f = rhoW * kc * ((h - bcBotValues_[pressureIdx]) / dz - gravityOn_)* pos0; // maximal inflow
-//                    Scalar omax = rhoW * krw * kc * ((h - criticalPressure_) / dz - gravityOn_); // maximal outflow (evaporation)
-//                    f = std::min(f, omax); rho_
+                case constantPressure:
+                case dummyDirichlet: {
+                    // Robin (pseudo-Dirichlet): same as a TPFA Dirichlet face, krw is upwinded
+                    f = robinWaterFlux_(element, rhoW, kc, krw, h, bcBotValues_[pressureIdx], dz) * pos0;
+                    if(verbose >= 2)
+                    {
+                        std::cout << "onLowerBoundary_constantPressure f "<<f<<std::endl;
+                    }
                     break;
                 }
 				case constantFlux: { // with switch for maximum in- or outflow
 					f = -bcBotValues_[pressureIdx]*rhoW/(24.*60.*60.) * unitConversion; // cm/day -> kg/(m²*s) or mol/(m2*s)
 					if (f < 0) { // inflow
 						Scalar imax = rhoW * kc * ((h - 0.) / dz - gravityOn_); // maximal inflow
-						f = std::max(f, imax)*pos0;
+						f = smoothMax_(f, imax)*pos0;
 					} else { // outflow
 						Scalar omax = rhoW * krw * kc * ((h - criticalPressure_) / dz - gravityOn_); // maximal outflow (evaporation)
-						f = std::min(f, omax)*pos0;
+						f = smoothMin_(f, omax)*pos0;
 					}
 					break;
 				}
@@ -751,7 +866,7 @@ public:
                             f<<", imax: "<<imax<<", std::max(f, imax): "<<(std::max(f, imax))
 							<<", krw: "<<krw<<", kc: "<<kc<<", h: "<<h<<" rho"<<rhoW<<" pos[0] "<<pos[0]<<" dz "<<dz<<std::endl;
 						}
-						f = std::max(f, imax)*pos0;
+						f = smoothMax_(f, imax)*pos0;
 					} else { // outflow
 						Scalar omax = rhoW * krw * kc * ((h - criticalPressure_) / dz - gravityOn_); // maximal outflow (evaporation)
 						// std::cout << " f " << f*1.e9  << ", omax "<< omax << ", value " << bcBotValue_.at(0) << ", crit "  << criticalPressure_ << ", " << pos[0] << "\n";
@@ -762,7 +877,7 @@ public:
 							<<", krw: "<<krw<<", kc: "<<kc<<", h: "<<h<<" rho "<<rhoW<<" pos[0] "<<pos[0]<<" dz "<<dz
 							<<" criticalPressure_ "<<criticalPressure_<<" gravityOn_ "<<gravityOn_<<std::endl;
 						}
-						f = std::min(f, omax)*pos0;
+						f = smoothMin_(f, omax)*pos0;
 					}
 					break;
 				}
@@ -777,6 +892,8 @@ public:
 		}
 		
 		flux[h2OIdx] = f;// [mol /(m^2 * s)] * pos0
+		// water flux without the radial factor [mol /(m^2 * s)]: the solute fluxes below are multiplied by pos0 as a whole
+		const Scalar fArea = f / pos0;
 
 		/*
 		 * SOLUTES
@@ -803,13 +920,16 @@ public:
 			if (onUpperBoundary_(pos)) { // top bc Solute
 				//std::cout<<"neumann solute, upper BC "<<bcSTopType_.at(i_s)<<" ";
 				switch (bcSTopType_.at(i_s)) {
-				case constantConcentration: {
+				case constantConcentration:
+				case dummyDirichlet: {
 					GlobalPosition ePos = element.geometry().center();
 					Scalar dz =  std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]);
                     if (dzScaling == dx){dz = dz * 2;}
 					//!!! att component param set
 					Scalar de = volVars.effectiveDiffusionCoefficient(conti0EqIdx,soluteIdx,0);
-					flux[i] = (de * (massOrMolFraction*rhoW-bcSTopValue_.at(i_s)*rhoW) / dz + f * massOrMolFraction)*pos0;
+					// advection upwinded: outflow (f > 0) carries the cell concentration, inflow (f < 0) the boundary concentration
+					const Scalar xUp = (fArea < 0) ? bcSTopValue_.at(i_s) : massOrMolFraction;
+					flux[i] = (de * (massOrMolFraction*rhoW-bcSTopValue_.at(i_s)*rhoW) / dz + fArea * xUp)*pos0;
 					break;
 
 				}
@@ -834,7 +954,7 @@ public:
 						Scalar minCvalue = 0.;// mol/mol
                         // [m^2/s] * ([mols / molw]* [molw/m3] + [mols / molw]* [molw/m3]) /m + [molw /(m^2 * s)] * [mols / molw]
                         //  [mols/m2/s]
-                        Scalar omax = (de * (massOrMolFraction*rhoW - minCvalue*rhoW) / dz + flux[h2OIdx] * massOrMolFraction);
+                        Scalar omax = (de * (massOrMolFraction*rhoW - minCvalue*rhoW) / dz + fArea * massOrMolFraction);
 						if (verbose)
 						{
 							std::cout<<"onUpperBoundary_constantFluxCyl, Fs: "<<bcSTopValue_.at(i_s)<<" soluteFlow "<<
@@ -851,12 +971,12 @@ public:
 				}
 				case outflow: {
 					// std::cout << "f " << f << ", "  << volVars.massFraction(0, i) << "=" << f*volVars.massFraction(0, i) << "\n";
-					flux[i] = f * massOrMolFraction*pos0;//*pos0;
+					flux[i] = fArea * massOrMolFraction*pos0;
 					break;
 				}
 				case outflowCyl: {
 					// std::cout << "f " << f << ", "  << volVars.massFraction(0, i) << "=" << f*volVars.massFraction(0, i) << "\n";
-					flux[i] = f * massOrMolFraction *pos0;
+					flux[i] = fArea * massOrMolFraction *pos0;
 					break;
 				}
 				case managed: {
@@ -879,13 +999,16 @@ public:
 				}
 			} else if (onLowerBoundary_(pos)) { // bot bc Solute
 				switch (bcSBotType_.at(i_s)) {
-				case constantConcentration: {
+				case constantConcentration:
+				case dummyDirichlet: {
 					GlobalPosition ePos = element.geometry().center();
 					Scalar dz = std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]);
                     if (dzScaling == dx){dz = dz * 2;}
 					Scalar de = volVars.effectiveDiffusionCoefficient(conti0EqIdx,soluteIdx,0);
 					//diffusion + advection (according to wat flux computed above)
-					flux[i] =(de * (massOrMolFraction*rhoW-bcSBotValue_.at(i_s)*rhoW) / dz + f * massOrMolFraction)*pos0;
+					// advection upwinded: outflow (f > 0) carries the cell concentration, inflow (f < 0) the boundary concentration
+					const Scalar xUp = (fArea < 0) ? bcSBotValue_.at(i_s) : massOrMolFraction;
+					flux[i] =(de * (massOrMolFraction*rhoW-bcSBotValue_.at(i_s)*rhoW) / dz + fArea * xUp)*pos0;
 					//[kg_solute/(m²*s)] = [m2 / s] * ([kg_solute/kg_tot] * [kg_tot / m^3_tot] - kg_solute/ m^3_tot)/m + [kg_tot/(m²*s)] * [kg_solute/kg_tot]
 					// std::cout << d*1.e9 << ", "<< de*1.e9 << ", " << volVars.massFraction(0, i) << ", " << bcSBotValue_ << ", " << flux[i]*1.e9  << "\n";
 					break;
@@ -908,7 +1031,7 @@ public:
 						Scalar minCvalue = 0.;// mol/mol
                         // [m^2/s] * ([mols / molw]* [molw/m3] + [mols / molw]* [molw/m3]) /m + [molw /(m^2 * s)] * [mols / molw]
                         //  [mols/m2/s]
-                        Scalar omax = (de * (massOrMolFraction*rhoW - minCvalue*rhoW) / dz + flux[h2OIdx] * massOrMolFraction);
+                        Scalar omax = (de * (massOrMolFraction*rhoW - minCvalue*rhoW) / dz + fArea * massOrMolFraction);
 						if (verbose)
 						{
 							std::cout<<"onLowerBoundary_constantFluxCyl, solute, Fs: "<<bcSBotValue_.at(i_s)<<" soluteFlow "<<
@@ -925,12 +1048,12 @@ public:
 				}
 				case outflow: {//?? free outflow??
 					// std::cout << "f " << f*1.e6 << ", "  << volVars.massFraction(0, i) << "=" << f*volVars.massFraction(0, i) << "\n";
-					flux[i] = f * massOrMolFraction*pos0;
+					flux[i] = fArea * massOrMolFraction*pos0;
 					break;
 				}
 				case outflowCyl: {
 					// std::cout << "f " << f << ", "  << volVars.massFraction(0, i) << "=" << f*volVars.massFraction(0, i) << "\n"; rho_
-					flux[i] = f * massOrMolFraction*pos0;
+					flux[i] = fArea * massOrMolFraction*pos0;
 					break;
 				}
 				case michaelisMenten: {	
@@ -961,6 +1084,16 @@ struct InvalidElemSol
         { static_assert(AlwaysFalse<Index>::value, "Solution-dependent material parameters not supported with analytical differentiation"); return 0.0; }
     };
 	
+	/*!
+	 * \brief Derivatives of the neumann() fluxes (Robin boundary conditions) for the analytic Jacobian
+	 *
+	 * Must match neumann() exactly: same distance dz, same limitation of the prescribed fluxes, same pos0.
+	 * The fluxes are scaled as in CCLocalResidual::evalFlux: area * extrusion factor at the face.
+	 *
+	 * WATER (always): df/dpw
+	 * SOLUTES (only if all equations are assembled analytically, ModelTraits::numEqAnalytic() > 1,
+	 *          otherwise the numeric solute derivatives of the mixed assembler would be added twice): dF/dx, dF/dpw
+	 */
 	template<class PartialDerivativeMatrices>
 	void addRobinFluxDerivatives(PartialDerivativeMatrices& derivativeMatrices,
                              const Element& element,
@@ -969,35 +1102,172 @@ struct InvalidElemSol
                              const ElementFluxVariablesCache& elemFluxVarsCache,
                              const SubControlVolumeFace& scvf) const
 {
+    const GlobalPosition pos = scvf.center();
+    const bool upper = onUpperBoundary_(pos);
+    const bool lower = (!upper) && onLowerBoundary_(pos);
+    if (!(upper || lower)) {
+        return; // neumann() gives 0
+    }
+
     const auto insideScvIdx = scvf.insideScvIdx();
     const auto& insideScv = fvGeometry.scv(insideScvIdx);
-    const auto& insideVolVars = curElemVolVars[insideScvIdx];
+    const auto& volVars = curElemVolVars[insideScvIdx];
 
-    GlobalPosition pos = scvf.center();
     double pos0 = 1.;
-    if ((dimWorld == 1) && (!this->spatialParams().useExtrusion))
+    if ((dimWorld == 1) && (!this->spatialParams().useExtrusion)) {
         pos0 = pos[0];
+    }
+    // same scaling as the Neumann flux in CCLocalResidual::evalFlux
+    const Scalar area = Extrusion_t<GridGeometry>::area(fvGeometry, scvf) * this->spatialParams().extrusionFactorAtPos(pos);
 
-    // only free drainage has a nonzero derivative w.r.t. pw . TODO: add derivatives for the other BCs
-    if (onLowerBoundary_(pos) && bcBotType_ == freeDrainage) {
+    // same quantities as in neumann()
+    const Scalar kc = volVars.permeability() * volVars.density(h2OIdx) * g_ / volVars.viscosity(h2OIdx); // [m/s]
+    const Scalar h = volVars.pressureHead(0); // [cm]
+    const Scalar dh_dpw = 100. / volVars.density(h2OIdx) / 9.81; // see pressureHead() in richards5c/volumevariables.hh
+    const GlobalPosition ePos = element.geometry().center();
+    Scalar dz = 100 * std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]); // m->cm
+    if (dzScaling == dx) { dz = dz * 2; }
+    const Scalar krw = volVars.relativePermeability();
+    const Scalar rhoW = useMoles ? volVars.molarDensity(h2OIdx) : volVars.density(h2OIdx);
+    const double unitConversion = 1./100.; // [m/cm], for the prescribed fluxes [cm/day]
 
-        static const auto rhoW = useMoles
-            ? insideVolVars.molarDensity(0)
-            : insideVolVars.density(0);
+    // material law derivatives
+    const auto fluidMatrixInteraction = this->spatialParams().fluidMatrixInteraction(element, insideScv, InvalidElemSol{});
+    const auto sw = volVars.saturation(h2OIdx);
+    const auto dsw_dpw = -fluidMatrixInteraction.dsw_dpc(volVars.capillaryPressure()); // dsw/dpc * dpc/dpw, dpc/dpw = -1
+    const Scalar dkrw_dpw = fluidMatrixInteraction.dkrw_dsw(sw) * dsw_dpw;
 
-        const auto kc = this->spatialParams().hydraulicConductivity(element); // [m/s]
+    /*
+     * WATER: flux f [mol m-2 s-1] (including pos0, as flux[h2OIdx] in neumann()) and df/dpw
+     */
+    Scalar f = 0.;
+    Scalar dfdpw = 0.;
+    // prescribed flux fPrescribed, limited by the maximal inflow imax or outflow omax (smoothed if smoothEps_ > 0, as in neumann())
+    const auto limitedFlux = [&](const Scalar fPrescribed)
+    {
+        if (fPrescribed < 0) { // inflow, f = max(fPrescribed, imax)
+            const Scalar imax = rhoW * kc * ((h - 0.) / dz - gravityOn_);
+            const Scalar dimax_dpw = rhoW * kc / dz * dh_dpw;
+            f = smoothMax_(fPrescribed, imax) * pos0;
+            if (smoothEps_ <= 0.0) { // sharp: derivative of std::max(fPrescribed, imax)
+                dfdpw = (imax > fPrescribed) ? dimax_dpw * pos0 : 0.;
+            } else { // smooth: f = imax + P(fPrescribed - imax), fPrescribed does not depend on pw
+                dfdpw = (1.0 - smoothPositivePartDerivative_((fPrescribed - imax) / smoothEps_)) * dimax_dpw * pos0;
+            }
+        } else { // outflow, f = min(fPrescribed, omax)
+            const Scalar A = (h - criticalPressure_) / dz - gravityOn_;
+            const Scalar omax = rhoW * krw * kc * A;
+            const Scalar domax_dpw = rhoW * kc * (dkrw_dpw * A + krw / dz * dh_dpw);
+            f = smoothMin_(fPrescribed, omax) * pos0;
+            if (smoothEps_ <= 0.0) { // sharp: derivative of std::min(fPrescribed, omax)
+                dfdpw = (omax < fPrescribed) ? domax_dpw * pos0 : 0.;
+            } else { // smooth: f = fPrescribed - P(fPrescribed - omax)
+                dfdpw = smoothPositivePartDerivative_((fPrescribed - omax) / smoothEps_) * domax_dpw * pos0;
+            }
+        }
+    };
+    const int bcType = upper ? bcTopType_ : bcBotType_;
+    const Scalar bcValue = upper ? bcTopValues_[pressureIdx] : bcBotValues_[pressureIdx];
+    switch (bcType) {
+    case constantPressure:
+    case dummyDirichlet: { // Robin (pseudo-Dirichlet), see robinWaterFlux_(): krw is upwinded
+        const Scalar A = (h - bcValue) / dz - gravityOn_;
+        if (rhoW * kc * A < 0) { // inflow: krw at hBC (constant), f = rhoW * kc * krwBC * A
+            const Scalar krwBC = krwAtHead_(element, bcValue);
+            dfdpw = rhoW * kc * krwBC / dz * dh_dpw * pos0;
+        } else { // outflow: krw of the cell, f = rhoW * kc * krw * A
+            dfdpw = rhoW * kc * (dkrw_dpw * A + krw / dz * dh_dpw) * pos0;
+        }
+        f = robinWaterFlux_(element, rhoW, kc, krw, h, bcValue, dz) * pos0;
+        break;
+    }
+    case constantFlux:
+    case constantFluxCyl: {
+        limitedFlux(-bcValue * rhoW / (24. * 60. * 60.) * unitConversion); // cm/day -> mol/(m²*s)
+        break;
+    }
+    case atmospheric: {
+        if (upper) {
+            limitedFlux(-componentInput_[h2OIdx].f(time_));
+        }
+        break;
+    }
+    case freeDrainage: { // f = krw * kc * rhoW * pos0 (top and bottom)
+        f = krw * kc * rhoW * pos0;
+        dfdpw = dkrw_dpw * kc * rhoW * pos0;
+        break;
+    }
+    default:
+        break; // neumann() throws for unknown types
+    }
+    derivativeMatrices[insideScvIdx][conti0EqIdx][pressureIdx] += dfdpw * area;
+    // water flux and derivative without the radial factor, as fArea in neumann() (the solute fluxes are multiplied by pos0 as a whole)
+    const Scalar fArea = f / pos0;
+    const Scalar dfArea_dpw = dfdpw / pos0;
 
-        // material law derivatives: dkrw/dsw * dsw/dpw
-        const auto insideFluidMatrixInteraction =
-            this->spatialParams().fluidMatrixInteraction(element, insideScv, InvalidElemSol{});
+    /*
+     * SOLUTES: flux F [mol m-2 s-1], dF/dx and dF/dpw (the solid components have no boundary flux)
+     */
+    if constexpr (numEqAnalytic_ > 1) {
+        // effective diffusion coefficient (as in neumann()) and its derivative w.r.t. pw:
+        // Millington-Quirk de ~ Sw^(10/3) => d(de)/dpw = 10/3 * de/Sw * dSw/dpw
+        const Scalar de = volVars.effectiveDiffusionCoefficient(conti0EqIdx, soluteIdx, 0);
+        Scalar dde_dpw = 0.;
+        if constexpr (isMillingtonQuirk_) {
+            if (sw > 0.) {
+                dde_dpw = 10. / 3. * de / sw * dsw_dpw;
+            }
+        }
+        Scalar dzS = std::fabs(ePos[dimWorld - 1] - pos[dimWorld - 1]); // [m], as in neumann()
+        if (dzScaling == dx) { dzS = dzS * 2; }
+        const Scalar unitConversionS = useMoles ? 10000. : 10000. / 1000.; // as in neumann()
 
-        const auto sw  = insideVolVars.saturation(0);
-        const auto pc  = insideVolVars.capillaryPressure();
-        const auto dkrw_dsw = insideFluidMatrixInteraction.dkrw_dsw(sw);
-        const auto dsw_dpw  = -insideFluidMatrixInteraction.dsw_dpc(pc); // dsw/dpc * dpc/dpw, dpc/dpw = -1
-
-        // df/dpw = rhoW * kc * (dkrw/dsw * dsw/dpw) * pos0
-        derivativeMatrices[insideScvIdx][conti0EqIdx][0] += rhoW * kc * dkrw_dsw * dsw_dpw * pos0;
+        for (int i_s = 0; i_s < numFluidSolutes; i_s++) {
+            const int i = i_s + 1; // equation and primary variable index of the solute
+            const int sType = upper ? bcSTopType_.at(i_s) : bcSBotType_.at(i_s);
+            const Scalar sValue = upper ? bcSTopValue_.at(i_s) : bcSBotValue_.at(i_s);
+            const Scalar x = useMoles ? volVars.moleFraction(0, i) : volVars.massFraction(0, i);
+            Scalar dFdx = 0.;
+            Scalar dFdpw = 0.;
+            switch (sType) {
+            case constantConcentration:
+            case dummyDirichlet: { // F = (de * (x*rhoW - C*rhoW) / dz + fArea * xUp) * pos0, xUp = C (inflow, f < 0) or x (outflow)
+                const bool inflow = (fArea < 0);
+                const Scalar xUp = inflow ? sValue : x;
+                dFdx = (de * rhoW / dzS + (inflow ? 0. : fArea)) * pos0;
+                dFdpw = (dde_dpw * (x - sValue) * rhoW / dzS + dfArea_dpw * xUp) * pos0;
+                break;
+            }
+            case constantFluxCyl: { // outflow: F = min(Fprescribed, omax) * pos0, omax = de * x*rhoW / dz + fArea * x
+                const Scalar soluteFlow = -sValue / (24. * 60. * 60.) * unitConversionS;
+                if (soluteFlow > 0) {
+                    const Scalar omax = de * x * rhoW / dzS + fArea * x;
+                    if (omax < soluteFlow) {
+                        dFdx = (de * rhoW / dzS + fArea) * pos0;
+                        dFdpw = (dde_dpw * x * rhoW / dzS + dfArea_dpw * x) * pos0;
+                    }
+                }
+                break;
+            }
+            case outflow:
+            case outflowCyl: { // F = fArea * x * pos0
+                dFdx = fArea * pos0;
+                dFdpw = dfArea_dpw * x * pos0;
+                break;
+            }
+            case michaelisMenten: { // F = vMax * c / (km + c) * pos0, c = max(x, 0) * rhoW
+                if (x > 0.) {
+                    const Scalar c = x * rhoW;
+                    dFdx = vMax * km * rhoW / ((km + c) * (km + c)) * pos0;
+                }
+                break;
+            }
+            default: // constantFlux, managed: prescribed, independent of the solution
+                break;
+            }
+            derivativeMatrices[insideScvIdx][i][i] += dFdx * area;
+            derivativeMatrices[insideScvIdx][i][pressureIdx] += dFdpw * area;
+        }
     }
 }
 	/*!
@@ -1143,6 +1413,113 @@ struct InvalidElemSol
 		q[decayIdx]  += decay * pos0;
 		q[CSS2Idx] +=  dtCSS2 * pos0 ;
 			
+	}
+
+	/*!
+	 * \brief derivatives of computeDtCSS2_ [mol/m3/s] w.r.t. C_S_W [mol/m3 water] and CSS2 [mol/m3 scv]
+	 * 9: dynamic adsorption, 5: instantaneous adsorption (dtCSS2 = 0, the sorption is in the storage term)
+	 */
+	std::array<double, 2> computeDDtCSS2_(double CSW, double CSS2) const
+	{
+		if(css1Function == 9){return {kads * (CSSmax - CSS2), - kads * CSW - kdes};}
+		return {0., 0.}; // 5: instantaneous; other values: computeDtCSS2_ throws
+	}
+
+	/*!
+	 * \brief Adds the derivatives of the source terms (source()) to the Jacobian block of the cell (analytic Jacobian)
+	 *
+	 * residual = storage + flux - source * V * extrusion  =>  block += - dq/dx * V * extrusion
+	 * q in [mol / (m^3 s)] (as in source()), x = primary variables
+	 *
+	 * water: the prescribed sink (source_[h2OIdx]) is reduced linearly between the critical pressure and
+	 *        criticalPressure_ + sourceSlope (Soil.SourceSlope > 0): dq/dpw = q_prescribed / sourceSlope * dh/dpw
+	 * solutes and solid components (only if all equations are analytic, ModelTraits::numEqAnalytic() > 1,
+	 *        otherwise their rows are assembled numerically): bioChemicalReaction(), i.e.
+	 *        decay = vmax_decay * C / (km_decay + C)  (doDecay_)
+	 *        dtCSS2 = kads * C * (CSSmax - CSS2) - kdes * CSS2  (css1Function 9: dynamic adsorption, 5: instantaneous -> 0)
+	 *        with C = rhoW * max(x_solute, 0), CSS2 = bulkSoilDensity * max(x_CSS2, 0)
+	 *        switches as in source(): no reaction if dobioChemicalReaction_ is false,
+	 *        or if reactionExclusive and a solute or solid source is > 0 in the cell
+	 *        the prescribed solute and solid sources (source_) are independent of the solution
+	 */
+	template<class PartialDerivativeMatrix>
+	void addSourceDerivatives(PartialDerivativeMatrix& partialDerivatives,
+							  const Element& element,
+							  const FVElementGeometry& fvGeometry,
+							  const VolumeVariables& volVars,
+							  const SubControlVolume& scv) const
+	{
+		const GlobalPosition pos = scv.center();
+		double pos0 = 1.;
+		double svc_volume = scv.volume();
+		const int dofIndex = scv.dofIndex();
+		if (dimWorld == 1)
+		{
+			svc_volume = getCellVolumesCyl(dofIndex); // same as in source()
+			if(!this->spatialParams().useExtrusion){
+				pos0 = pos[0];
+			}
+		}
+		const auto eIdx = this->spatialParams().gridGeometry().elementMapper().index(element);
+		// residual -= source * volume * extrusion (FVLocalResidual::evalSource)
+		const Scalar volumeFactor = Extrusion_t<GridGeometry>::volume(fvGeometry, scv) * volVars.extrusionFactor();
+
+		/*
+		 * WATER: regularised sink
+		 */
+		if ((source_[h2OIdx] != nullptr) && (sourceSlope > 0.)) {
+			const Scalar h = volVars.pressureHead(0); // cm
+			if ((h >= criticalPressure_) && (h <= criticalPressure_ + sourceSlope)) {
+				const Scalar dh_dpw = 100. / volVars.density(h2OIdx) / 9.81; // see pressureHead()
+				const Scalar q = source_[h2OIdx]->at(eIdx) / svc_volume * pos0;
+				partialDerivatives[h2OIdx][pressureIdx] -= q / sourceSlope * dh_dpw * volumeFactor;
+			}
+		}
+
+		/*
+		 * SOLUTES and SOLID COMPONENTS: bioChemicalReaction()
+		 */
+		if constexpr (numEqAnalytic_ > 1) {
+			// switches, same as in source()
+			bool dobioChemicalReaction = dobioChemicalReaction_;
+			for (int i = h2OIdx + 1; i < numComponents_; i++) {
+				if (dobioChemicalReaction && reactionExclusive && (source_[i] != nullptr)
+					&& (source_[i]->at(eIdx) / svc_volume * pos0 > 0)) {
+					dobioChemicalReaction = false;
+				}
+			}
+			if (!dobioChemicalReaction) {
+				return;
+			}
+
+			const double solidDensity = massOrMoleDensity(volVars, SolidSystem::mainCompIdx, false); // mol soil / m3 soil
+			const double bulkSoilDensity = solidDensity * (1. - volVars.porosity()); // mol soil / m3 scv
+			const double rhoW = massOrMoleDensity(volVars, h2OIdx, true); // mol water / m3 water
+			const double xS = massOrMoleFraction(volVars, 0, soluteIdx, true);
+			const double xCSS2 = volVars.priVars()[CSS2Idx]; // solid mole fraction = max(0, priVar), see updateNCSolidstate
+			const double C_S_W = rhoW * std::max(xS, 0.); // mol C / m3 water
+			const double CSS2 = bulkSoilDensity * std::max(xCSS2, 0.); // mol C / m3 scv
+			const double dC_dxS = (xS > 0.) ? rhoW : 0.;
+			const double dCSS2_dxCSS2 = (xCSS2 > 0.) ? bulkSoilDensity : 0.;
+
+			// dtCSS2 = f(C_S_W, CSS2)
+			const auto dDtCSS2 = computeDDtCSS2_(C_S_W, CSS2);
+			const double dDt_dxS = dDtCSS2[0] * dC_dxS;
+			const double dDt_dxCSS2 = dDtCSS2[1] * dCSS2_dxCSS2;
+			// decay = vmax * C / (km + C)
+			double dDecay_dxS = 0.;
+			if (doDecay_) {
+				dDecay_dxS = vmax_decay * km_decay / ((km_decay + C_S_W) * (km_decay + C_S_W)) * dC_dxS;
+			}
+
+			// q[soluteIdx] = -(decay + dtCSS2) * pos0, q[decayIdx] = decay * pos0, q[CSS2Idx] = dtCSS2 * pos0
+			const Scalar f = pos0 * volumeFactor;
+			partialDerivatives[soluteIdx][soluteIdx] -= -(dDecay_dxS + dDt_dxS) * f;
+			partialDerivatives[soluteIdx][CSS2Idx] -= -dDt_dxCSS2 * f;
+			partialDerivatives[CSS2Idx][soluteIdx] -= dDt_dxS * f;
+			partialDerivatives[CSS2Idx][CSS2Idx] -= dDt_dxCSS2 * f;
+			partialDerivatives[decayIdx][soluteIdx] -= dDecay_dxS * f;
+		}
 	}
 
 	/*!
@@ -1379,6 +1756,8 @@ private:
 	//InputFileFunction precipitation_;
 	std::vector<InputFileFunction> componentInput_ = std::vector<InputFileFunction>(numComponents_);
 	Scalar criticalPressure_; // cm
+	Scalar smoothEpsRel_ = 0.; // [-] Problem.smoothEpsRel (default 0: sharp), relative width of the smoothing of the in/outflow limits (<= 0: sharp)
+	Scalar smoothEps_ = 0.; // [mol m-2 s-1] (default 0: sharp) = smoothEpsRel_ * rhoW * Ks (of the first soil layer)
 	Scalar time_ = 0.;
 	Scalar dt_ = 0.;
 
