@@ -296,11 +296,6 @@ for case in cases:
         setup(s, case)
         res[case, m] = run(s, case, m)
 
-""" runtime: wall time of the solves and internal time step at each output time """
-for case in cases:
-    print(f"\nruntime, case {case}:", end = "")
-    cyl5c.print_timings(timings[case])
-
 print("\n" + "=" * 80)
 """ mixed vs analytic Jacobian """
 for case in cases:
@@ -359,6 +354,13 @@ np.savetxt(os.path.join(cyl5c._here, "data", "dumux_decayAds_water_bc.txt"),
            header = f"water case, root surface water flux (< 0: uptake), constant over [t_start, t_end], t in days after day {t0}\n"
                     "t_start [d], t_end [d], q_root [cm/d]")
 print("\ndata written to", os.path.join(cyl5c._here, "data", "dumux_decayAds_*.txt"))
+
+""" runtime: wall time of the solves and internal time step at each output time """
+print("\n" + "#" * 80 + "\n# runtime comparison (mixed vs analytic Jacobian)\n" + "#" * 80)
+for case in cases:
+    print(f"\nruntime, case {case}:", end = "")
+    cyl5c.print_timings(timings[case])
+sys.stdout.flush()
 
 """ figure: rows uniform / exudation / water, columns C1 / CSS2 / decayed C / pressure head """
 colors = ["k", "tab:blue", "tab:orange", "tab:green"]
