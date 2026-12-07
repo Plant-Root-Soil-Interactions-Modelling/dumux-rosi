@@ -32,7 +32,37 @@ import evapotranspiration as evap
 from scipy import interpolate
 
 
-def getBiochemParam(s,soil_type, sorp, diff):    
+SOIL_TYPES = ('loam', 'sand')
+FACTORS = ('sorption', 'roots', 'exudation', 'soilprops')
+
+
+def resolve_scenario(soil_type, sorption_from=None, roots_from=None,
+                     exudation_from=None, soilprops_from=None):
+    """ Decide which soil's parameter set is used for each swappable factor.
+        @param soil_type: 'loam' or 'sand', the soil of the simulation (default for every factor)
+        @param *_from: None (= soil_type) or the soil whose parameters to use for that factor:
+            sorption  : clay/silt-dependent sorption capacity (k_clay_silt in getBiochemParam)
+            roots     : root architecture xml (RS_optimized_field_<soil>.xml), root hydraulic
+                        conductivities (kr, kx), transpiration and net infiltration (LAI of that root system)
+            exudation : prescribed exudation rates
+            soilprops : van Genuchten parameters + initial water potential file + sand regularisation
+        Not swapped, always tied to soil_type: the sorption rates kads / kdes.
+        @return dict factor -> 'loam' or 'sand'
+    """
+    requested = {'sorption': sorption_from, 'roots': roots_from,
+                 'exudation': exudation_from, 'soilprops': soilprops_from}
+    if soil_type not in SOIL_TYPES:
+        raise ValueError("soil_type must be one of " + str(SOIL_TYPES) + ", got " + str(soil_type))
+    origin = {}
+    for factor in FACTORS:
+        value = requested[factor] or soil_type
+        if value not in SOIL_TYPES:
+            raise ValueError(factor + " origin must be one of " + str(SOIL_TYPES) + ", got " + str(value))
+        origin[factor] = value
+    return origin
+
+
+def getBiochemParam(s,soil_type, sorp, diff, decay):    
     """ define TraiRhizo biochemical parameters 
         @param: the dumux soil object
         @ param: index of the TraiRhizo parameter set to use
@@ -43,7 +73,7 @@ def getBiochemParam(s,soil_type, sorp, diff):
     s.mg_per_molC = s.molarMassC * 1000.
     s.Ds = plantParameters.DiffusionParams(diff)  #m^2/s
     
-    decay_params = plantParameters.DecayParams()
+    decay_params = plantParameters.DecayParams(decay)
     s.vmax_decay = decay_params['Vmax'] #mol C / m^3 scv / s #max decay rate from Nideggen et al. 
     s.km_decay = decay_params['Km'] #mol C / m^3 scv #michaelis constant from Nideggen et al. 
     
@@ -51,7 +81,7 @@ def getBiochemParam(s,soil_type, sorp, diff):
         # kads = 1e1 #2.86e-04 #7.07e+02 # m3/kgC/yr, see 10.1016/j.soilbio.2020.107912, A.3
         # kads = 1e1 #2.86e-04 #7.07e+02 # m3/kgC/yr, see 10.1016/j.soilbio.2020.107912, A.3
         # kdes =  1e3 #1.67e-01 #1.63e+03 # [1/yr] see 10.1016/j.soilbio.2020.107912, A.3
-        kd_values = plantParameters.SorptionParams(soil_type, sorp)
+        kd_values = plantParameters.SorptionParams(sorp)
         kads = kd_values['kads']  #[cm^3 water/mol C/d] optimized from doi: 10.1111/j.1365-2389.2010.01244.x
         kdes = kd_values['kdes']  #[1/d]             
         k_clay_silt = {}
@@ -373,10 +403,12 @@ def create_soil_model3D(  results_dir ,
                         p_mean_,paramIndx ,
                      noAds , ICcc , doSoluteFlow)
 
-def create_soil_model(initsim, simMax, soilTextureAndShape, results_dir , soil_, sorption_type,diffusion, 
+def create_soil_model(initsim, simMax, soilTextureAndShape, results_dir , soil_, sorption_type,diffusion, decomp,
                      doAds = True, ICcc = None, doSoluteFlow = True,
                      doBioChemicalReaction=True, doDecay=True, 
-                     MaxRelativeShift = 1e-8):
+                     MaxRelativeShift = 1e-8, climate_time_offset = 0.,
+                     write_static_output = True,
+                     sorption_soil = None, soilprops_soil = None, roots_soil = None):
     """
         Creates a soil domain from @param min_b to @param max_b with resolution @param cell_number
         homogeneous domain 
@@ -386,11 +418,23 @@ def create_soil_model(initsim, simMax, soilTextureAndShape, results_dir , soil_,
         @param: ICcc (optional) initial concentraiton values for the solute components
         returns soil_model (RichardsWrapper(RichardsSP())) and soil parameter (vg.Parameters)
     """
-    if soil_ == "loam":
-        soil_type = 0
-    else:
-        soil_type = 1
-    
+    # soil_ : soil of the simulation (climate / transpiration).
+    # sorption_soil, soilprops_soil: soil whose sorption capacity (clay/silt)
+    # or hydraulic properties (VG, initial potential) are used (default: soil_)
+    sorption_soil = sorption_soil or soil_
+    soilprops_soil = soilprops_soil or soil_
+    soil_type = 0 if soil_ == "loam" else 1
+    sorption_idx = 0 if sorption_soil == "loam" else 1
+    soilprops_idx = 0 if soilprops_soil == "loam" else 1
+
+
+    if diffusion == 'low': 
+        diff = 0
+    elif diffusion == 'high': 
+        diff = 1
+    else: 
+        print('no diffusion defined.')
+ 
     if sorption_type == 'low': 
         sorp = 0
     elif sorption_type == 'medium': 
@@ -399,22 +443,19 @@ def create_soil_model(initsim, simMax, soilTextureAndShape, results_dir , soil_,
         sorp = 2
     else: 
         print('no sorption type defined.') 
-        
-        
-    if diffusion == 'low': 
-        diff = 0
-    elif diffusion == 'medium': 
-        diff = 1
-    elif diffusion == 'mediumhigh': 
-        diff = 2
-    elif diffusion == 'high': 
-        diff = 3
+
+    
+    if decomp == 'on': 
+        decay = 0
+    elif decomp == 'off': 
+        decay = 1
     else: 
         print('no diffusion defined.')
         
+        
     s = RichardsWrapper(RichardsNCSP())  # water and N solute          
     s.results_dir = results_dir   
-    s.pindx = soil_type
+    s.pindx = soilprops_idx # index of the VG parameter set (vg_SPP), follows soil properties
     
     s.MaxRelativeShift = MaxRelativeShift # 1e-10
     s.MaxRelativeShift_1DS = MaxRelativeShift / 10.
@@ -434,32 +475,43 @@ def create_soil_model(initsim, simMax, soilTextureAndShape, results_dir , soil_,
     setDefault(s)
     
     setSoilParam(s, soilTextureAndShape)
-    getBiochemParam(s,soil_type,sorp, diff)
+    getBiochemParam(s,sorption_idx,sorp, diff, decay)
     setBiochemParam(s)
     setIC3D(s, soil_type, ICcc)
     s.isPeriodic = True
     s.createGrid(min_b, max_b, cell_number, s.isPeriodic)  # [cm] 
-    s = setupOther(s, soil_, initsim, simMax, soilTextureAndShape)
+    s = setupOther(s, soil_, initsim, simMax, soilTextureAndShape,
+                   climate_time_offset, write_static_output,
+                   soilprops_type = soilprops_soil, roots_type = roots_soil)
     print('s.numSoluteComp',s.numSoluteComp,'numComp',s.numComp,
             'numFluidComp',s.numFluidComp,'numDissolvedSoluteComp',s.numDissolvedSoluteComp,'\n\n\n')
     
     #if rank == 0:
     #    s.base.printParams()
     
-    # just print once as will not change during simulation
-    write_file_array("cellVol", np.array(s.getCellVolumes()), directory_ =s.results_dir) # cm3 
-    write_file_array("cellIds", np.array(s.cellIndices), directory_ =s.results_dir) # cm3
+    if write_static_output:
+        write_file_array("cellVol", np.array(s.getCellVolumes()), directory_ =s.results_dir) # cm3 
+        write_file_array("cellIds", np.array(s.cellIndices), directory_ =s.results_dir) # cm3
     
     return s
     
 
-def setupOther(s, soil_type, initsim, simMax,soilTextureAndShape):
-    """ define remaining soil parameters """ 
+def setupOther(s, soil_type, initsim, simMax,soilTextureAndShape,
+               climate_time_offset = 0., write_static_output = True,
+               soilprops_type = None, roots_type = None):
+    """ define remaining soil parameters 
+        soil_type: soil of the simulation
+        roots_type: root system whose LAI is used for evaporation / net infiltration (default: soil_type),
+                    consistent with the transpiration of create_mapped_rootsystem
+        soilprops_type: soil whose initial potential and regularisation are used (default: soil_type)
+    """ 
+    soilprops_type = soilprops_type or soil_type
+    roots_type = roots_type or soil_type
     
     # climate data 
     cell_number = soilTextureAndShape['cell_number']
     min_b = soilTextureAndShape['min_b']     
-    times, net_inf = evap.net_infiltration(soil_type, simMax, soilTextureAndShape['Kc'])
+    times, net_inf = evap.net_infiltration(roots_type, simMax, soilTextureAndShape['Kc'])
     s.setParameter("SpatialParams.Temperature","293.15") # todo: redefine at each time step?
     
     # BC
@@ -471,7 +523,8 @@ def setupOther(s, soil_type, initsim, simMax,soilTextureAndShape):
     if s.dimWorld == 3:# 3d model
 
         if times is not None:
-            s.setTopBC("atmospheric", 0.5, [times, net_inf])  # 0.5 is dummy value
+            climate_times = np.asarray(times) - climate_time_offset
+            s.setTopBC("atmospheric", 0.5, [climate_times, net_inf])  # 0.5 is dummy value
         else:
             s.setTopBC("noFlux")
         s.setBotBC("noFlux")
@@ -490,7 +543,7 @@ def setupOther(s, soil_type, initsim, simMax,soilTextureAndShape):
     
                                  
                                                                      
-    if soil_type == "sand":
+    if soilprops_type == "sand":
         s.eps_regularization = 1e-10 
         s.setRegularisation(s.eps_regularization, s.eps_regularization) 
     else:
@@ -498,7 +551,7 @@ def setupOther(s, soil_type, initsim, simMax,soilTextureAndShape):
     # s.eps_regularization = None # pcEps, krEps
     #s.setRegularisation(s.eps_regularization, s.eps_regularization) # needs to be l
      
-    df = pd.read_csv("../inputDataExudate_anaWater/data/WPfromWC_"+soil_type+".csv")  # initial potential
+    df = pd.read_csv("../inputDataExudate_anaWater/data/WPfromWC_"+soilprops_type+".csv")  # initial potential
     time = df['time'].loc[:].values
     idx_time = (np.abs(time - initsim)).argmin()
     h_raw = df.iloc[idx_time].values[1:]
@@ -528,7 +581,8 @@ def setupOther(s, soil_type, initsim, simMax,soilTextureAndShape):
 
 
     
-def create_mapped_rootsystem(initSim, simMax, ifexu, dt, soil_model, soilTextureAndShape, fname, path, soil_type, stochastic = False, limErr1d3d = 1e-11):
+def create_mapped_rootsystem(initSim, simMax, ifexu, dt, soil_model, soilTextureAndShape, fname, path, soil_type, stochastic = False, limErr1d3d = 1e-11, replay_time_steps = False,
+                           exudation_type = None, roots_type = None):
     """ loads a rmsl file, or creates a rootsystem opening an xml parameter set,  
         and maps it to the soil_model """
     from rhizo_modelsPlant import RhizoMappedSegments  # Helper class for cylindrical rhizosphere models
@@ -536,7 +590,7 @@ def create_mapped_rootsystem(initSim, simMax, ifexu, dt, soil_model, soilTexture
     max_b = soilTextureAndShape['max_b']
     cell_number = soilTextureAndShape['cell_number']
     
-    seed = 1
+    seed = 0
     perirhizalModel = RhizoMappedSegments(soilModel = soil_model, 
                              ms = pb.MappedRootSystem(),
                              limErr1d3dAbs = limErr1d3d, 
@@ -551,7 +605,14 @@ def create_mapped_rootsystem(initSim, simMax, ifexu, dt, soil_model, soilTexture
     
     perirhizalModel.ms.setGeometry(pb.SDF_PlantBox( max_b[0]-min_b[0],  max_b[1]-min_b[1], max_b[2]-min_b[2]))
     perirhizalModel.ms.initializeLB(5,4)
-    perirhizalModel.ms.simulate(initSim,verbose= False) #initsim
+    if replay_time_steps:
+        n_steps = int(round(initSim / dt))
+        if not np.isclose(n_steps * dt, initSim, rtol=0., atol=1e-10):
+            raise ValueError("Restart time must be an integer multiple of the root-growth time step")
+        for _ in range(n_steps):
+            perirhizalModel.ms.simulate(dt, verbose=False)
+    else:
+        perirhizalModel.ms.simulate(initSim,verbose= False) #initsim
     plantModel = XylemFluxPython(perirhizalModel.ms)
             
     #perirhizalModel.ms.constantLoc = True
@@ -567,12 +628,15 @@ def create_mapped_rootsystem(initSim, simMax, ifexu, dt, soil_model, soilTexture
     plantModel.rs.setSoilGrid(picker)
     
     plantModel.wilting_point = -15000.
-    plantModel.exudf = plantParameters.prescribed_exudation(soil_type, ifexu)
+    # exudation_type: soil whose exudation rates are used (default: soil_type)
+    plantModel.exudf = plantParameters.prescribed_exudation(exudation_type or soil_type, ifexu)
     plantModel.exudation_rates = plantParameters.exudation_rates
-    plantModel.transpiration = evap.get_transpiration(simMax, soilTextureAndShape['area'], soilTextureAndShape['Kc'], soil_type)
+    # roots_type: root system whose transpiration (LAI) and hydraulic conductivities are used (default: soil_type)
+    roots_type = roots_type or soil_type
+    plantModel.transpiration = evap.get_transpiration(simMax, soilTextureAndShape['area'], soilTextureAndShape['Kc'], roots_type)
     
     # set kr and kx for root system or plant
-    plantParameters.init_conductivities(soil_type, r = plantModel)
+    plantParameters.init_conductivities(roots_type, r = plantModel)
     perirhizalModel.set_plantModel(plantModel)
     perirhizalModel.rhizoMassWError_rel = 0.
     perirhizalModel.rhizoMassWError_relLim = 0.
@@ -596,8 +660,4 @@ def create_mapped_rootsystem(initSim, simMax, ifexu, dt, soil_model, soilTexture
     
     return perirhizalModel, plantModel
     
-
-
-
-
 

@@ -10,3 +10,10 @@ content_diff1d3dabs3
 nodes_Z
 WaterC_macro
 TotC_macro
+rhizoSegsId
+length_Segs
+nodeCTs
+root_radii
+hotspot_vol1
+hotspot_vol2
+hotspot_vol3

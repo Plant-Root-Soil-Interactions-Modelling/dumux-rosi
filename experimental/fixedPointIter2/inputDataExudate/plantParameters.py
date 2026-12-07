@@ -70,22 +70,22 @@ def exudation_rates(f, t):
         
     return kex
 
-def SorptionParams(soil_type, sorp): 
-    kads = [[5100,581,185],[867,98.77, 31.45]] #cm^3 water/ mol/ d
-    kdes = [[74.5, 6.79, 0.12],[74.5, 6.79, 0.12]]  #1/d
-    kads_ = kads[soil_type][sorp]
-    kdes_ = kdes[soil_type][sorp]
+def SorptionParams(sorp): 
+    kads = [5060,583,185] #cm^3 water/ mol/ d
+    kdes = [73.7, 6.83, 0.12]  #1/d
+    kads_ = kads[sorp]
+    kdes_ = kdes[sorp]
     kd_values = {'kads': kads_, 'kdes': kdes_}
     
     return kd_values
     
-def DecayParams(): 
-    Vmax = 2.28e-4 #mol C / m^3 water/ s,0.73,15.1]
-    Km = 20.6 #mol C / m^3 water
-    decay_params =  {'Vmax': Vmax, 'Km': Km}
+def DecayParams(decay): 
+    Vmax = [2.28e-4, 0] #mol C / m^3 water/ s,0.73,15.1]
+    Km = [20.6, 20.6] #mol C / m^3 water
+    decay_params =  {'Vmax': Vmax[decay], 'Km': Km[decay]}
     
     return decay_params   
     
-def DiffusionParams(Diff): 
-    Dl = [1e-11, 1e-10, 1e-9, 1e-8]
+def DiffusionParams(Diff): #m^2/s
+    Dl = [5e-10, 1e-9]
     return Dl[Diff]

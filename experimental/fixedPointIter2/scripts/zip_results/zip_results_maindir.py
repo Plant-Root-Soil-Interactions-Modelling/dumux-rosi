@@ -9,13 +9,13 @@ import os
 # ============================================================
 
 # Main results directory
-results_dir = Path("../results_field_mixedmodel_reduced/")
+results_dir = Path("../results_field/")
 
 # csvfile containing the list of files/prefixes
 csv_file = Path("zip_info_maindir.csv")
 
 # Output ZIP file
-output_zip = results_dir.parent / "results_field_mixedmodel.zip"
+output_zip = results_dir.parent / "results_field.zip"
 
 
 # ============================================================
@@ -30,9 +30,9 @@ with open(csv_file, newline="", encoding="utf-8") as f:
 # estimate size (zipped and unzipped)
 # ============================================================
 
-SCENARIO_DIR = "../results_field_mixedmodel_all/loam_diffusionhigh_sorptionhigh/"
+SCENARIO_DIR = "../results_field/loam_diffusionhigh_sorptionmedium_finalcluster/"
 
-NUMBER_OF_SCENARIOS = 24
+NUMBER_OF_SCENARIOS = 10
 
 # files = [...]  # your existing list of files
 
