@@ -46,6 +46,7 @@ struct RichardsNCSPCC { using InheritsFrom = std::tuple<RichardsSPTT, CCTpfaMode
 struct RichardsNCSPBox { using InheritsFrom = std::tuple<RichardsSPTT, BoxModel>; };
 struct RichardsUGCC { using InheritsFrom = std::tuple<RichardsUGTT, CCTpfaModel>; };
 struct RichardsUGBox { using InheritsFrom = std::tuple<RichardsUGTT, BoxModel>; };
+struct RichardsNCSPCCAnaFull { using InheritsFrom = std::tuple<Richards5CAnalytic, RichardsNCSPCC>; }; // all equations with analytic derivatives
 };
 
 
@@ -93,6 +94,14 @@ using RichardsSPILURestartedGMResIstlLinearSolver = Dumux::ILURestartedGMResIstl
 
 using RichardsNCSPProblem = Dumux::Richards1P5CProblem<RNCSPTT>;
 
+// all equations (water, solute, solid components) with analytic derivatives (source derivatives not implemented yet)
+using RNCSPTTAnaFull = Dumux::Properties::TTag::RichardsNCSPCCAnaFull;
+using GridGeometryRSPTTAnaFull = typename Dumux::GetPropType<RNCSPTTAnaFull, Dumux::Properties::GridGeometry>;
+using RichardsSPAssemblerAnaFull = Dumux::FVAssembler<RNCSPTTAnaFull, Dumux::DiffMethod::analytic>;
+using RichardsILUIstlLinearSolverAnaFull = Dumux::ILUBiCGSTABIstlSolver<Dumux::LinearSolverTraits<GridGeometryRSPTTAnaFull>,
+	 Dumux::LinearAlgebraTraitsFromAssembler<RichardsSPAssemblerAnaFull>>;
+using RichardsNCSPProblemAnaFull = Dumux::Richards1P5CProblem<RNCSPTTAnaFull>;
+
 
 PYBIND11_MODULE(rosi_richards5c, m) {
     init_solverbase<RichardsNCSPProblem, RichardsSPAssembler, RichardsSPLinearSolver>(m, "BaseRichards5CSP");
@@ -109,6 +118,9 @@ PYBIND11_MODULE(rosi_richards5c, m) {
 	
 	init_solverbase<RichardsNCSPProblem, RichardsSPAssembler, RichardsILUIstlLinearSolverAna>(m, "BaseRichards5CSPILUAna");
     init_richards_5<RichardsNCSPProblem, RichardsSPAssembler, RichardsILUIstlLinearSolverAna>(m, "Richards5CSPILUAna");
+
+	init_solverbase<RichardsNCSPProblemAnaFull, RichardsSPAssemblerAnaFull, RichardsILUIstlLinearSolverAnaFull>(m, "BaseRichards5CSPILUAnaFull");
+    init_richards_5<RichardsNCSPProblemAnaFull, RichardsSPAssemblerAnaFull, RichardsILUIstlLinearSolverAnaFull>(m, "Richards5CSPILUAnaFull");
 	
 	init_solverbase<RichardsNCSPProblem, RichardsSPAssemblerNum, RichardsSPSSORCGIstlLinearSolver>(m, "BaseRichards5CSPSSORC");
     init_richards_5<RichardsNCSPProblem, RichardsSPAssemblerNum, RichardsSPSSORCGIstlLinearSolver>(m, "Richards5CSPSSORC");

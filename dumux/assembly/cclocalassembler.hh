@@ -13,6 +13,11 @@
 #ifndef DUMUX_CC_LOCAL_ASSEMBLER_HH
 #define DUMUX_CC_LOCAL_ASSEMBLER_HH
 
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+
 #include <dune/common/reservedvector.hh>
 #include <dune/grid/common/gridenums.hh> // for GhostEntity
 #include <dune/istl/matrixindexset.hh>
@@ -24,6 +29,7 @@
 #include <dumux/common/numeqvector.hh>
 #include <dumux/assembly/numericepsilon.hh>
 #include <dumux/assembly/diffmethod.hh>
+#include <dumux/assembly/numeqanalytic.hh>
 #include <dumux/assembly/fvlocalassemblerbase.hh>
 #include <dumux/assembly/entitycolor.hh>
 #include <dumux/assembly/partialreassembler.hh>
@@ -366,7 +372,8 @@ class CCLocalAssembler<TypeTag, Assembler, DiffMethod::analytic, /*implicit=*/tr
     using GridVariables = GetPropType<TypeTag, Properties::GridVariables>;
     using Problem = typename GridVariables::GridVolumeVariables::Problem;
 
-    enum { numEq1 = 1};//GetPropType<TypeTag, Properties::ModelTraits>::numEq() };
+    // number of equations assembled analytically: ModelTraits::numEqAnalytic() if available, otherwise 1
+    enum { numEq1 = Detail::NumEqAnalytic<GetPropType<TypeTag, Properties::ModelTraits>>::value };
 	
 	
     using Scalar = GetPropType<TypeTag, Properties::Scalar>;
@@ -475,10 +482,14 @@ public:
             }
         }
         
-		auto origResiduals0 = assembleJacobianAndResidualImpl2(A, gridVariables);
-		for (int eqIdx = numEq1; eqIdx < numEq; eqIdx++)
+		// numeric differentiation for the equations without analytic derivatives (skipped if all are analytic)
+		if constexpr (numEq1 < numEq)
 		{
-			residual[eqIdx] = origResiduals0[eqIdx];
+			auto origResiduals0 = assembleJacobianAndResidualImpl2(A, gridVariables);
+			for (int eqIdx = numEq1; eqIdx < numEq; eqIdx++)
+			{
+				residual[eqIdx] = origResiduals0[eqIdx];
+			}
 		}
 		if(this->problem().verbose_assembler)
 		{
@@ -518,8 +529,104 @@ public:
 				std::cout << "Equation " << eq << " : nnz = " << nnz << '\n';
 			}
 		}
+
+        // debug: compare the assembled diagonal block with a central-difference Jacobian
+        // Assembly.CheckAnalyticJacobian = 0: off (default), 1: boundary cells only, 2: all cells
+        static const int checkJacobian = getParamFromGroup<int>(this->problem().paramGroup(), "Assembly.CheckAnalyticJacobian", 0);
+        if (checkJacobian > 0)
+            checkAnalyticJacobian_(A, gridVariables, checkJacobian);
+
         // return element residual
         return residual;
+    }
+
+    /*!
+     * \brief Debug check: prints the assembled diagonal block A[I][I] (derivative of the residual of cell I
+     *        w.r.t. its own primary variables) next to a central-difference approximation of it.
+     *        The global matrix and the solution are not changed.
+     *        Assembly.CheckAnalyticJacobianMaxPrints (default 50) limits the number of printed blocks.
+     */
+    void checkAnalyticJacobian_(const JacobianMatrix& A, GridVariables& gridVariables, const int level)
+    {
+        static int numPrinted = 0;
+        static const int maxPrints = getParamFromGroup<int>(this->problem().paramGroup(), "Assembly.CheckAnalyticJacobianMaxPrints", 50);
+        if (numPrinted >= maxPrints)
+            return;
+
+        const auto& element = this->element();
+        const auto& fvGeometry = this->fvGeometry();
+        const auto& gridGeometry = this->assembler().gridGeometry();
+
+        bool onBoundary = false;
+        for (const auto& scvf : scvfs(fvGeometry))
+            if (scvf.boundary())
+                onBoundary = true;
+        if ((level == 1) && !onBoundary)
+            return;
+        ++numPrinted;
+
+        auto&& curElemVolVars = this->curElemVolVars();
+        auto&& elemFluxVarsCache = this->elemFluxVarsCache();
+        const auto globalI = gridGeometry.elementMapper().index(element);
+        const auto& scv = fvGeometry.scv(globalI);
+        auto& curVolVars = ParentType::getVolVarAccess(gridVariables.curGridVolVars(), curElemVolVars, scv);
+
+        // save the original state, restored after each deflection
+        const auto origPriVars = this->curSol()[globalI];
+        const auto origVolVars = curVolVars;
+        auto elemSol = elementSolution(element, this->curSol(), gridGeometry);
+
+        auto evalResidual = [&](const int pvIdx, const Scalar priVar)
+        {
+            elemSol[0][pvIdx] = priVar;
+            curVolVars.update(elemSol, this->problem(), element, scv);
+            elemFluxVarsCache.update(element, fvGeometry, curElemVolVars);
+            if (enableGridFluxVarsCache)
+                gridVariables.gridFluxVarsCache().updateElement(element, fvGeometry, curElemVolVars);
+            return this->evalLocalResidual()[0];
+        };
+
+        static const NumericEpsilon<Scalar, numEq> eps_{this->problem().paramGroup()};
+        Scalar numJ[numEq][numEq];
+        for (int pvIdx = 0; pvIdx < numEq; ++pvIdx)
+        {
+            const Scalar eps = eps_(origPriVars[pvIdx], pvIdx);
+            const auto rPlus = evalResidual(pvIdx, origPriVars[pvIdx] + eps);
+            const auto rMinus = evalResidual(pvIdx, origPriVars[pvIdx] - eps);
+            for (int eqIdx = 0; eqIdx < numEq; ++eqIdx)
+                numJ[eqIdx][pvIdx] = (rPlus[eqIdx] - rMinus[eqIdx])/(2.0*eps);
+
+            // restore
+            elemSol[0][pvIdx] = origPriVars[pvIdx];
+            curVolVars = origVolVars;
+        }
+        elemFluxVarsCache.update(element, fvGeometry, curElemVolVars);
+        if (enableGridFluxVarsCache)
+            gridVariables.gridFluxVarsCache().updateElement(element, fvGeometry, curElemVolVars);
+
+        // print: rows = equations, columns = primary variables
+        const auto oldFlags = std::cout.flags();
+        const auto oldPrecision = std::cout.precision();
+        std::cout << std::scientific << std::setprecision(6);
+        std::cout << "CheckAnalyticJacobian cell " << globalI << " center " << element.geometry().center()
+                  << (onBoundary ? " (boundary)" : "") << " priVars";
+        for (int pvIdx = 0; pvIdx < numEq; ++pvIdx)
+            std::cout << " " << origPriVars[pvIdx];
+        std::cout << " (analytic rows: 0.." << numEq1 - 1 << ")\n";
+        for (int eqIdx = 0; eqIdx < numEq; ++eqIdx)
+            for (int pvIdx = 0; pvIdx < numEq; ++pvIdx)
+            {
+                const Scalar ana = A[globalI][globalI][eqIdx][pvIdx];
+                const Scalar num = numJ[eqIdx][pvIdx];
+                const Scalar scale = std::max(std::abs(ana), std::abs(num));
+                const Scalar relDiff = (scale > 0.0) ? std::abs(ana - num)/scale : 0.0;
+                std::cout << "  dR" << eqIdx << "/dx" << pvIdx << "  assembled " << std::setw(14) << ana
+                          << "  central diff " << std::setw(14) << num << "  rel. diff " << relDiff
+                          << (relDiff > 1e-3 ? "  <-- MISMATCH" : "") << "\n";
+            }
+        std::cout << std::flush;
+        std::cout.flags(oldFlags);
+        std::cout.precision(oldPrecision);
     }
 	
 	
@@ -602,11 +709,11 @@ public:
         // in index 0 we save the derivative of the element residual with respect to it's own dofs
         Residuals partialDerivs(numNeighbors + 1);
 
-        // Perturb ALL primary variables (water + solute) numerically,
-		// but only scatter derivatives into the SOLUTE rows of A.
-		// Row 0 (water) was already assembled analytically above and is
-		// never touched here — dRw/dw is already correct, and dRw/ds = 0
-		// because water flow doesn't depend on solute.
+        // Perturb ALL primary variables (water + solute) numerically.
+		// The solute rows (eqIdx >= numEq1) are filled for all primary variables.
+		// The water rows (eqIdx < numEq1) were assembled analytically w.r.t. the water primary variables only,
+		// their derivatives w.r.t. the solute (pvIdx >= numEq1) are filled here: they are zero in the mass formulation,
+		// but not in the mole formulation (total mole balance with mass-averaged Fick: J*(1/Ms - 1/Mw)).
 		for (int pvIdx = 0; pvIdx < numEq; ++pvIdx)
 		{
 			partialDerivs = 0.0;
@@ -652,8 +759,9 @@ public:
 			}
 			// ============= debug print #1 done
 
-			// fill ONLY the solute rows
-			for (int eqIdx = numEq1; eqIdx < numEq; ++eqIdx)
+			// fill the solute rows, and the water rows only for the solute primary variables
+			const int firstEqIdx = (pvIdx < numEq1) ? numEq1 : 0;
+			for (int eqIdx = firstEqIdx; eqIdx < numEq; ++eqIdx)
 			{
 				A[globalI][globalI][eqIdx][pvIdx] += partialDerivs[0][eqIdx];
 

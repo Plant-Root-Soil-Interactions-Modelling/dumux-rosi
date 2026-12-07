@@ -1,0 +1,19 @@
+# test_cyl_decayAds: parameters (for setting up COMSOL)
+# scenario: soil_type 0 (0 loam, 1 sand), sorption medium, diffusion medium
+a_in [cm] 0.02
+a_out [cm] 0.6
+segLength [cm] 1.0
+n_cells [-] 50 (equally spaced)
+van Genuchten theta_r theta_s alpha[1/cm] n Ks[cm/d] [0.1, 0.411, 0.05, 1.389, 441.0]
+initial pressure head (uniform) [cm] -1472.4578202820007  (WPfromWC_loam.csv, day 85, depth 10 cm)
+Ds (free water) [m2/s] 1e-10  (effective: Ds * theta^(7/3) / theta_s^2, Millington-Quirk)
+vmax_decay [mol C/m3 bulk soil/s] 0.000228
+km_decay [mol C/m3 water] 20.6
+kads [cm3 water/mol C/d] 581
+kdes [1/d] 6.79
+CSSmax [mol C/cm3 bulk soil] 0.006878344059612023
+uniform case: C1(0) [mol C/cm3 water] 1e-05, CSS2(0) = C3(0) = 0, no flux
+exudation case: static water, C(0) = 0, inner flux [mol C/cm2/d] 5.27e-06 (prescribed_exudation, day 85), outer no flux
+water case: as exudation, plus inner water flux q_root(t) [cm/d] (< 0: uptake), constant per hour, see dumux_decayAds_water_bc.txt; outer no water flux; no solute uptake
+  q_root = Tpot(t) / 72.0 cm * (a_out^2 - a_in^2) / (2 a_in), Tpot from ET0.csv, LAI.csv, Kc (day 85: daily mean 0.4898 cm/d)
+output times [d] [0.0, 0.5, 1.5, 2.0]

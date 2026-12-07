@@ -1,1 +1,16 @@
-This folder will inlcude python unit tests, of libraries and python (modules from cpp/ and python/)
+This folder will include python tests, of libraries and python (modules from cpp/ and python/)
+- test_cyl_*** : comparision with comsol for different BCs, richards5c cylindrical model (rosi_richards5c_cyl),
+  molar units, mixed (Richards5CCylFoamAna, water analytic) and analytic (Richards5CCylFoamAnaFull) Jacobian,
+  only one solute, no reactions, no decay, no dynamic adsorption (linear buffer power only)
+- test_cyl_decayAds.py: same model, Michaelis-Menten decay + dynamic adsorption (css1Function 9),
+  parameters of experimental/fixedPointIter2/inputDataExudate (loam, medium sorption, medium diffusion);
+  uniform case vs ODE (scipy), root exudation case with static water, and with root water uptake
+  (field IC from WPfromWC, transpiration from ET0/LAI/Kc), with C and water balance; no COMSOL reference yet:
+  writes data/dumux_decayAds_parameters.txt, data/dumux_decayAds_{exudation,water}_*.txt and
+  data/dumux_decayAds_water_bc.txt (hourly root water flux) for the comparison
+- cyl5c.py: setup shared by the test_cyl_*** scripts (parameter names and unit conversions of richards5c)
+- comsol files: folder with the file used to run the comsol simulations (version 6.4)
+- data: comsol outputs (and the dumux outputs of test_cyl_decayAds.py)
+- results: figures written by the tests
+
+run from this folder, e.g. python3 test_cyl_diff.py
