@@ -80,8 +80,8 @@ def SorptionParams(sorp):
     return kd_values
     
 def DecayParams(decay): 
-    Vmax = [2.28e-4, 0] #mol C / m^3 water/ s,0.73,15.1]
-    Km = [20.6, 20.6] #mol C / m^3 water
+    Vmax = [5.9e-11, 0] #mol C / g soil/ s,0.73,15.1]
+    Km = [9.7e-6, 9.7e-6] #mol C / g soil
     decay_params =  {'Vmax': Vmax[decay], 'Km': Km[decay]}
     
     return decay_params   

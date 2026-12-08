@@ -13,9 +13,11 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 import pandas as pd
 from mpi4py import MPI; comm = MPI.COMM_WORLD; rank = comm.Get_rank(); max_rank = comm.Get_size()
 
-from rosi_richards5c_cyl import Richards5CCylFoamAna as RichardsNCCylFoam # C++ part (Dumux binding)
+# from rosi_richards5c_cyl import Richards5CCylFoamAna as RichardsNCCylFoam # C++ part (Dumux binding)
+from rosi_richards5c_cyl import Richards5CCylFoamAnaFull as RichardsNCCylFoam # C++ part (Dumux binding)
 from richards_no_mpi import RichardsNoMPIWrapper  # Python part of cylindrcial model (a single cylindrical model is not allowed to run in parallel)
-from rosi_richards5c import Richards5CSPILUAna as RichardsNCSP  # C++ part (Dumux binding), macroscopic soil model
+# from rosi_richards5c import Richards5CSPILUAna as RichardsNCSP  # C++ part (Dumux binding), macroscopic soil model
+from rosi_richards5c import Richards5CSPILUAnaFull as RichardsNCSP  # C++ part (Dumux binding), macroscopic soil model
 from richards import RichardsWrapper  # Python part, macroscopic soil model
 from functional.phloem_flux import PhloemFluxPython  # root system Python hybrid solver
 
@@ -74,13 +76,10 @@ def getBiochemParam(s,soil_type, sorp, diff, decay):
     s.Ds = plantParameters.DiffusionParams(diff)  #m^2/s
     
     decay_params = plantParameters.DecayParams(decay)
-    s.vmax_decay = decay_params['Vmax'] #mol C / m^3 scv / s #max decay rate from Nideggen et al. 
-    s.km_decay = decay_params['Km'] #mol C / m^3 scv #michaelis constant from Nideggen et al. 
+    s.vmax_decay = decay_params['Vmax']*s.bulkMassDensity_gpercm3*1e6 #mol C / g soil / s --> mol C / m^3 soil / s #max decay rate from Nideggen et al. 
+    s.km_decay = decay_params['Km']*s.bulkMassDensity_gpercm3*1e6 #mol C / g soil -->  mol C / m^3 soil #michaelis constant from Nideggen et al. 
     
     if s.doAds:
-        # kads = 1e1 #2.86e-04 #7.07e+02 # m3/kgC/yr, see 10.1016/j.soilbio.2020.107912, A.3
-        # kads = 1e1 #2.86e-04 #7.07e+02 # m3/kgC/yr, see 10.1016/j.soilbio.2020.107912, A.3
-        # kdes =  1e3 #1.67e-01 #1.63e+03 # [1/yr] see 10.1016/j.soilbio.2020.107912, A.3
         kd_values = plantParameters.SorptionParams(sorp)
         kads = kd_values['kads']  #[cm^3 water/mol C/d] optimized from doi: 10.1111/j.1365-2389.2010.01244.x
         kdes = kd_values['kdes']  #[1/d]             
@@ -94,7 +93,6 @@ def getBiochemParam(s,soil_type, sorp, diff, decay):
         # [g OC / g mineral soil] * [g mineral soil/ cm3 bulk soil] *[ mol C/g C]
         CSSmax_ = s.Qmmax * s.bulkMassDensity_gpercm3*(1/s.molarMassC)
         s.CSSmax = CSSmax_ # mol C/cm3 bulk soil
-        #s.CSSmax = s.Qmmax * s.bulkDensity_m3 / 1e6 # mol OC/mol soil * [mol soil/m3] * [m3/cm3] =  mol/cm3
     else: 
         s.CSSmax = 0.
         s.alpha = 0.

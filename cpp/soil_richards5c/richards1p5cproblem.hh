@@ -250,7 +250,7 @@ public:
 		//kads = getParam<double>("Soil.kads", kads)  /m3_2_cm3;//[cm3/mol] => [m3/mol] 
 		kdes = getParam<double>("Soil.kdes", kdes)/(24.*60.*60.);//[d-1] => [s-1]         
 		vmax_decay = getParam<double>("Soil.vmax_decay", vmax_decay);//#[mol C / m^3 scv / s]
-		km_decay = getParam<double>("Soil.km_decay", km_decay);//[mol C / m^3 scv] 
+		km_decay = getParam<double>("Soil.km_decay", km_decay);//[mol C / m^3 scv] (converted to per m3 water with theta in the reaction)
 		
 		// Buffer power
 		b_ = getParam<Scalar>("Component.BufferPower", 0.);
@@ -1402,7 +1402,13 @@ struct InvalidElemSol
 		double decay = 0.;
 		if (doDecay)
 		{
-			decay = vmax_decay * WorCorN[soluteIdx]/(km_decay + WorCorN[soluteIdx]);
+			// vmax_decay [mol C / m3 scv / s] and km_decay [mol C / m3 scv] are given per bulk soil volume,
+			// but the dissolved concentration WorCorN[soluteIdx] is in mol C / m3 soil water.
+			// => km_w [mol C / m3 water] = km_decay / theta, and the rate per m3 water is converted
+			//    back to m3 scv by multiplying with theta (theta * vmax_decay/theta = vmax_decay)
+			const double theta_decay = std::max(WorCorN[h2OIdx], 1e-9); // m3 water / m3 scv
+			const double km_decay_w = km_decay / theta_decay; // mol C / m3 water
+			decay = vmax_decay * WorCorN[soluteIdx]/(km_decay_w + WorCorN[soluteIdx]); // mol C / m3 scv / s
 			//std::cout<<WorCorN[soluteIdx]<<"WorCorN";
 			
 		}//else{
@@ -1435,7 +1441,8 @@ struct InvalidElemSol
 	 *        criticalPressure_ + sourceSlope (Soil.SourceSlope > 0): dq/dpw = q_prescribed / sourceSlope * dh/dpw
 	 * solutes and solid components (only if all equations are analytic, ModelTraits::numEqAnalytic() > 1,
 	 *        otherwise their rows are assembled numerically): bioChemicalReaction(), i.e.
-	 *        decay = vmax_decay * C / (km_decay + C)  (doDecay_)
+	 *        decay = vmax_decay * C / (km_decay / theta + C)  (doDecay_), vmax_decay [mol C / m3 scv / s],
+	 *        km_decay [mol C / m3 scv], km_decay / theta = Km in mol C / m3 water, theta = max(Sw * porosity, 1e-9)
 	 *        dtCSS2 = kads * C * (CSSmax - CSS2) - kdes * CSS2  (css1Function 9: dynamic adsorption, 5: instantaneous -> 0)
 	 *        with C = rhoW * max(x_solute, 0), CSS2 = bulkSoilDensity * max(x_CSS2, 0)
 	 *        switches as in source(): no reaction if dobioChemicalReaction_ is false,
@@ -1500,6 +1507,9 @@ struct InvalidElemSol
 			const double C_S_W = rhoW * std::max(xS, 0.); // mol C / m3 water
 			const double CSS2 = bulkSoilDensity * std::max(xCSS2, 0.); // mol C / m3 scv
 			const double dC_dxS = (xS > 0.) ? rhoW : 0.;
+			// km_decay is per m3 scv -> per m3 water (same conversion as in bioChemicalReaction())
+			const double theta_decay = std::max(volVars.saturation(h2OIdx) * volVars.porosity(), 1e-9); // m3 water / m3 scv
+			const double km_decay_w = km_decay / theta_decay; // mol C / m3 water
 			const double dCSS2_dxCSS2 = (xCSS2 > 0.) ? bulkSoilDensity : 0.;
 
 			// dtCSS2 = f(C_S_W, CSS2)
@@ -1509,7 +1519,7 @@ struct InvalidElemSol
 			// decay = vmax * C / (km + C)
 			double dDecay_dxS = 0.;
 			if (doDecay_) {
-				dDecay_dxS = vmax_decay * km_decay / ((km_decay + C_S_W) * (km_decay + C_S_W)) * dC_dxS;
+				dDecay_dxS = vmax_decay * km_decay_w / ((km_decay_w + C_S_W) * (km_decay_w + C_S_W)) * dC_dxS;
 			}
 
 			// q[soluteIdx] = -(decay + dtCSS2) * pos0, q[decayIdx] = decay * pos0, q[CSS2Idx] = dtCSS2 * pos0
