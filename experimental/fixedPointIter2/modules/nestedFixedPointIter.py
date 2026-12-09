@@ -201,7 +201,10 @@ def simulate_const(s, plantModel, initsim, sim_time, dt, rs_age,
     
     # print differences between 1d and 3d soil models
     # and content in 1d and 3d
-    printData.printDiff1d3d(perirhizalModel, s, dt)    
+    # (only at the first attempt of an outer step: after a failed attempt the data are reset
+    #  and the same step is repeated, which would otherwise write the same rows again)
+    if getattr(perirhizalModel, 'n_iter', 0) == 0:
+        printData.printDiff1d3d(perirhizalModel, s, dt)    
     
      
     # max num of iteration needed for the fixed-point iteration loop. used by @see helpfull::suggestNumStepsChange
@@ -464,23 +467,23 @@ def simulate_const(s, plantModel, initsim, sim_time, dt, rs_age,
 
 
             # for debug
-            if True:#not perirhizalModel.doMinimumPrint:
-                datas = []
-                datasName = [ ]
-                if rank == 0:   
-                    # to check where a specific (problematic) segment is
-                    datas = [plantModel.psiXyl, 
-                              fpit_Helper.rsx_old, 
-                              np.array(fpit_Helper.seg_fluxes), 
-                             fpit_Helper.proposed_outer_fluxes
-                            ]
-                    datasName = ["psiXyl",
-                                 "rsi", "flux_in", 
-                                 "flux_out"
-                                ]
-                printData.doVTPplots(str(int(rs_age*10))+"_"+str(fpit_Helper.n_iter), #indx of vtp plot
-                                    perirhizalModel, plantModel,s, perirhizalModel.soilTextureAndShape, 
-                                    datas, datasName, initPrint=True, doSolutes = perirhizalModel.doSoluteFlow)
+            # if True:#not perirhizalModel.doMinimumPrint:
+                # datas = []
+                # datasName = [ ]
+                # if rank == 0:   
+                    # # to check where a specific (problematic) segment is
+                    # datas = [plantModel.psiXyl, 
+                              # fpit_Helper.rsx_old, 
+                              # np.array(fpit_Helper.seg_fluxes), 
+                             # fpit_Helper.proposed_outer_fluxes
+                            # ]
+                    # datasName = ["psiXyl",
+                                 # "rsi", "flux_in", 
+                                 # "flux_out"
+                                # ]
+                # printData.doVTPplots(str(int(rs_age*10))+"_"+str(fpit_Helper.n_iter), #indx of vtp plot
+                                    # perirhizalModel, plantModel,s, perirhizalModel.soilTextureAndShape, 
+                                    # datas, datasName, initPrint=True, doSolutes = perirhizalModel.doSoluteFlow)
                                     
             
             ###########
@@ -502,6 +505,25 @@ def simulate_const(s, plantModel, initsim, sim_time, dt, rs_age,
         # perirhizalModel.check1d3dDiff()
         
         
+        
+        # Optional: accept THIS inner step although the iteration did not reach the tolerance, but only if
+        # the time step was already refined to sim_time/dt >= acceptAtSteps and the error of the last iteration
+        # is below acceptErr [%]. The simulation then goes on with the next inner step, so that the whole
+        # outer time step is simulated (leaving the loop here would skip the remaining inner steps).
+        acceptErr_ = getattr(perirhizalModel, 'acceptErr', None)
+        if failedLoop and (acceptErr_ is not None):
+            accept_ = False
+            if rank == 0:
+                err_last = float(getattr(perirhizalModel, 'err', np.inf))
+                accept_ = bool((N >= getattr(perirhizalModel, 'acceptAtSteps', 64) - 0.5)
+                               and (not perirhizalModel.solve_gave_up)
+                               and np.isfinite(err_last) and (err_last < acceptErr_))
+                if accept_:
+                    print(f'ACCEPTED inner step {Ni + 1}/{N} at day {rs_age_i_dt:.6f} without full convergence: '
+                          f'error of last iteration {err_last:.3g} % (< {acceptErr_} %)', flush = True)
+            accept_ = comm.bcast(accept_, root = 0)
+            if accept_:
+                failedLoop = False
         
         # did we leave the inner loop because n_iter == k_iter (failedLoop = True)?
         if (failedLoop):# no need to go on, leave inner loop now and reset lower time step

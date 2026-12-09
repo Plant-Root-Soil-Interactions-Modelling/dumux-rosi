@@ -576,17 +576,50 @@ class RichardsWrapper(SolverWrapper):
     def getFluxesPerCell(self, eqIdx = 0, length = None):
         """ Gathers the net sources fir each cell into rank 0 as a map with global index as key [cm3/ day or kg/ day or mol / day]"""
         self.checkGridInitialized()
-        return self._flat0(comm.gather(self.getFluxesPerCell_(eqIdx, length), root = 0))#self._map(, 2)
+        local_cell_indices, local_fluxes = self._getFluxesPerCellWithIndices_(eqIdx, length)
+        gathered = comm.gather((local_cell_indices, local_fluxes), root = 0)
+        if rank != 0:
+            return np.array([])
+
+        cell_fluxes = np.zeros(len(self.CellVolumes))
+        for indices, fluxes in gathered:
+            np.add.at(cell_fluxes, indices, fluxes)
+        return cell_fluxes
  
     def getFluxesPerCell_(self, eqIdx = 0, length = None):
         """nompi version of """
         self.checkGridInitialized()
+        return self._getFluxesPerCellWithIndices_(eqIdx, length)[1]
+
+    def _getFluxesPerCellWithIndices_(self, eqIdx = 0, length = None):
+        self.checkGridInitialized()
         scvfFluxes = np.array(self.getFluxesPerFace_(eqIdx, length)  ) # [cm3/day] 
         face2CellIdx = np.array(self.getFace2CellIdx_())
-        scvFluxes = np.array([
-             sum(scvfFluxes[face2CellIdx == cellindx]) for cellindx in np.unique(face2CellIdx) 
-            ]) 
-        return scvFluxes
+        if len(scvfFluxes) != len(face2CellIdx):
+            raise RuntimeError("Face fluxes and face-to-cell indices have different lengths")
+
+        valid_faces = face2CellIdx >= 0
+        local_cell_indices = np.unique(face2CellIdx[valid_faces])
+        local_fluxes = np.array([
+            np.sum(scvfFluxes[valid_faces][face2CellIdx[valid_faces] == cell_index])
+            for cell_index in local_cell_indices
+        ])
+
+        global_to_local = self.base.getGlobal2localCellIdx()
+        local_to_global = {local: global_ for global_, local in global_to_local.items()}
+        if len(local_to_global) != len(global_to_local):
+            raise RuntimeError("Local cell indices are not unique")
+        try:
+            global_cell_indices = np.array(
+                [local_to_global[int(index)] for index in local_cell_indices],
+                dtype=np.int64,
+            )
+        except KeyError as error:
+            raise RuntimeError(
+                f"Face references unknown local cell index {error.args[0]}"
+            ) from error
+
+        return global_cell_indices, local_fluxes
             
     def getFluxesPerFace_(self, eqIdx = 0, length = None):
         """nompi version of 
@@ -663,7 +696,7 @@ class RichardsWrapper(SolverWrapper):
             return C_  /1e6  #mol/cm3 scv
         if self.useMoles():
             C_ *= self.molarDensityWat_m3 # mol/m3 wat            
-        return C_ /1e6 #mol/cm3 scv
+        return C_ /1e6 #mol/cm3 scv or mol/cm3 water 
         
     def getContent(self,idComp):
         """ returns the content of a component (solute)
@@ -732,4 +765,3 @@ class RichardsWrapper(SolverWrapper):
         """ In case of a rectangular domain, the number of cells in each direction, 
             not valid if the grid was given by a file (read only) """
         return self.base.numberOfCells
-

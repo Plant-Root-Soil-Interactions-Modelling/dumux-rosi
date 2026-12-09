@@ -216,7 +216,8 @@ def write_file_array(name, data, space =",", directory_ ="./results/", fileType 
 def setupDir(results_dir):
     """if results directory already exists, make it empty"""
     if rank == 0:
-        for extraText in ["","cyl_val/","printData/", "vtpvti/", "fpit/","fpit2/", "fpit2/cyl_val/"]: #, "exu_arrays/", "swp_arrays/", "decay_arrays/", "wc_arrays/"]:
+        # for extraText in ["","cyl_val/","vtpvti/","exu_arrays/","decay_arrays/","swp_arrays/","wc_arrays/"]: 
+        for extraText in ["","cyl_val/","vtpvti/"]: 
             if not os.path.exists(results_dir+extraText):
                 os.makedirs(results_dir+extraText)
             else:
@@ -245,7 +246,7 @@ def continueLoop(perirhizalModel,n_iter, dt_inner: float,failedLoop: bool,
                  True,
                          fileType = '.csv' , plant = None, FPIT_id = 2):
                          
-    gaveUp = (n_iter >= perirhizalModel.k_iter)
+    gaveUp = False
     cL = None
     if rank ==0:
         results_dir = perirhizalModel.results_dir
@@ -263,17 +264,22 @@ def continueLoop(perirhizalModel,n_iter, dt_inner: float,failedLoop: bool,
         # stop if converged or gave up
         print('iterations', n_iter, perirhizalModel.k_iter) 
         if FPIT_id ==2:
-            cL = ((np.floor(perirhizalModel.err) > perirhizalModel.max_err) or
+            notConverged = ((np.floor(perirhizalModel.err) > perirhizalModel.max_err) or
                    perirhizalModel.solve_gave_up or failedLoop
                     or (np.floor(perirhizalModel.diff1d3dCurrant_rel*1000.)/1000.>0.01)
                     or (np.floor(perirhizalModel.maxdiff1d3dCurrant_rel*1000.)/1000.>0.01)
                     or (min(perirhizalModel.new_soil_solute.reshape(-1)) < 0)
-                    or ((n_iter < perirhizalModel.minIter) and (isInner)))  and (n_iter < perirhizalModel.k_iter)
+                    or ((n_iter < perirhizalModel.minIter) and (isInner)))
         else:
-            cL = ((np.floor(perirhizalModel.err2) > perirhizalModel.max_err) or
+            notConverged = ((np.floor(perirhizalModel.err2) > perirhizalModel.max_err) or
                    perirhizalModel.solve_gave_up or failedLoop
                     or ((n_iter < perirhizalModel.minIter)
-                        and (isInner)))  and (n_iter < perirhizalModel.k_iter)
+                        and (isInner)))
+        # continue while not converged and iterations are left; 
+        # only 'give up' (-> smaller time step) if still not converged after the last iteration.
+        # (before: a step that converged exactly at iteration k_iter was also counted as failed)
+        cL = bool(notConverged) and (n_iter < perirhizalModel.k_iter)
+        gaveUp = bool(notConverged) and (n_iter >= perirhizalModel.k_iter)
 
         if (rank == 0) and isInner:
             if FPIT_id == 2:
@@ -316,7 +322,7 @@ def continueLoop(perirhizalModel,n_iter, dt_inner: float,failedLoop: bool,
                                                         perirhizalModel.solve_gave_up, min(perirhizalModel.new_soil_solute.reshape(-1)) < 0.,
                                                              dt_inner,failedLoop,cL]), directory_ =results_dir, fileType = fileType)
 
-    cL = comm.bcast(cL,root = 0)
+    cL, gaveUp = comm.bcast((cL, gaveUp), root = 0)
         
     if perirhizalModel.debugMode:
         failedLoop_ = np.array( comm.bcast(comm.gather(failedLoop,root = 0),root = 0))

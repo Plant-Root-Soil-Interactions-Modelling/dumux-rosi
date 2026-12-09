@@ -79,11 +79,29 @@ def storeNewMassData1d(perirhizalModel):
     
     if rank ==0:
         cellIds= perirhizalModel.getCellIds()
-        
-        perirhizalModel.soil_W1d_perVoxelAfter = np.array([perirhizalModel.rhizoWAfter_eachCyl[
-                        perirhizalModel.getIdCyllMPI(cellId)[0]
-                    ].sum()
-                    for cellId in cellIds])
+        cylinder_ids = np.sort(np.asarray(perirhizalModel.eidx_all, dtype=int))
+        if len(cylinder_ids) != len(perirhizalModel.rhizoWAfter_eachCyl):
+            raise RuntimeError(
+                "The global cylinder IDs do not match the stored cylinder "
+                "water volumes")
+
+        def cylinder_indices_in_cell(cell_id):
+            ids = np.asarray(
+                perirhizalModel.getIdCyllMPI(cell_id)[0], dtype=int)
+            indices = np.searchsorted(cylinder_ids, ids)
+            if (np.any(indices >= len(cylinder_ids)) or
+                    not np.array_equal(cylinder_ids[indices], ids)):
+                raise RuntimeError(
+                    f"Soil cell {cell_id} references cylinder IDs missing "
+                    "from the stored water-volume array")
+            return indices
+
+        perirhizalModel.soil_W1d_perVoxelAfter = np.array(
+            [
+                perirhizalModel.rhizoWAfter_eachCyl[
+                    cylinder_indices_in_cell(cell_id)].sum()
+                for cell_id in cellIds
+            ])
         assert ((perirhizalModel.soil_solute1d_eachCylechSolAfter.shape == (len(perirhizalModel.eidx_all),perirhizalModel.numSoluteComp))|
                 (perirhizalModel.soil_solute1d_eachCylechSolAfter.shape[0] == len(perirhizalModel.eidx_all) == 0)|
                 ((perirhizalModel.soil_solute1d_eachCylechSolAfter.shape[0] == len(perirhizalModel.eidx_all))&(perirhizalModel.numSoluteComp == 0))) 
@@ -106,7 +124,9 @@ def storeNewMassData1d(perirhizalModel):
             assert perirhizalModel.soil_solute1d_perVoxelAfter.shape[0] == len(cellIds)
         else:
             perirhizalModel.soil_solute1d_perVoxelAfter = np.array([
-                perirhizalModel.soil_solute1d_eachCylechSolAfter[perirhizalModel.getIdCyllMPI(cellId)[0]].sum(axis=0) for cellId in cellIds
+                perirhizalModel.soil_solute1d_eachCylechSolAfter[
+                    cylinder_indices_in_cell(cellId)].sum(axis=0)
+                for cellId in cellIds
             ]).T
         
             assert perirhizalModel.soil_solute1d_perVoxelAfter.shape == (perirhizalModel.numSoluteComp, len(cellIds))
@@ -217,7 +237,11 @@ class fixedPointIterationHelper():
         # plant-soil solute flow, defined outside of iteration loop
         self.Q_Exud_i = Q_Exud_i
         self.Q_mucil_i = Q_mucil_i
-        self.seg_sol_fluxes = np.array([Q_Exud_i/dt, Q_mucil_i/dt])# mol/segment/day   
+        # Q_Exud_i, Q_mucil_i are the amounts released during the whole outer time step sim_time [mol/segment],
+        # dt is the (possibly refined) inner time step: the rate [mol/segment/day] must be divided by sim_time,
+        # otherwise every inner step releases the amount of the whole outer step
+        # (N times too much if the step was refined to N inner steps)
+        self.seg_sol_fluxes = np.array([Q_Exud_i/sim_time, Q_mucil_i/sim_time])# mol/segment/day   
         self.sim_time = sim_time
         self.dt = dt
         self.initializeOldData(seg_fluxes, outer_R_bc_wat, outer_R_bc_sol)
@@ -775,6 +799,19 @@ class fixedPointIterationHelper():
                 (rsx - self.rsx_input) / rsx_divide) * 100.
             perirhizalModel.errWrsiRealInputs[abs(rsx - self.rsx_input) <= 5] = 0.
             perirhizalModel.errWrsiRealInput = max(perirhizalModel.errWrsiRealInputs)
+            # diagnostic: which segments limit convergence? (only when iterations 1+ are still far off)
+            if (self.n_iter >= 1) and (perirhizalModel.errWrsiRealInput > 10.):
+                try:
+                    errs_ = perirhizalModel.errWrsiRealInputs
+                    worst = np.argsort(errs_)[::-1][:3]
+                    print(f'\t\t{int((errs_ > 10.).sum())} of {len(rsx)} segs with err > 10 %; worst 3:', flush=True)
+                    for j in worst:
+                        j = int(j)
+                        print(f'\t\t   seg {j}: err={errs_[j]:.3g} %, rsx_in={self.rsx_input[j]:.1f}, '
+                              f'rsx_out={rsx[j]:.1f}, soilK={self.soilK[j]:.3e}, flux={self.seg_fluxes[j]:.3e}, '
+                              f'cell={getattr(perirhizalModel, "seg2cell", {}).get(j)}', flush=True)
+                except Exception as e:
+                    print('worst-segment diagnostic failed:', repr(e), flush=True)
             
             rsx_divide = np.where(rsx != 0., rsx, 1.)
             perirhizalModel.errWrsis = abs((rsx - self.rsx_old) / rsx_divide) * 100.  # max()
@@ -811,7 +848,8 @@ class fixedPointIterationHelper():
         s = self.s
         
 
-        perirhizalModel.solve_gave_up = (np.array(comm.gather(perirhizalModel.solve_gave_up ,root = 0))).any()
+        perirhizalModel.solve_gave_up = bool(comm.allreduce(
+            bool(perirhizalModel.solve_gave_up), op=MPI.LOR))
         
         if rank ==0:
             self.diffBCS1dsFluxOut =   self.proposed_outer_fluxes  - self.proposed_outer_fluxes_old 
@@ -1030,4 +1068,3 @@ class fixedPointIterationHelper():
                     print(s.bulkMassCError1dsAll_rel.shape , 
                           (s.numSoluteComp, s.numberOfCellsTot ))
                     raise Exception
-

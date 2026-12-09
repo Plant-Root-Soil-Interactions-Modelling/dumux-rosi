@@ -1,4 +1,5 @@
 import sys
+import traceback
 
 
 sys.path.append("../../../build-cmake/cpp/python_binding/");
@@ -103,8 +104,10 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
         self.outer_radii = None # outer radius of the 1d models (cm)
         self.rhizoVol = [] # volume of 1d models (cm3)
         self.dx2 = [] # distance between inner cell center and surface of plant segment (cm)
+        self.restart_cylinder_geometry = {}
+        self.restart_cylinder_faces = {}     
         # 1d soil models
-        self.NC = 10 # number of faces of the 1d meshes, == dof + 1
+        self.NC = 20 # number of faces of the 1d meshes, == dof + 1
         self.logbase = 0.5 # logbase for scaling of the 1d mesh cells
         self.cylSoilidx_all = [] # all soil perirhizal cylinders id ( = self.eidx_all - airsegs_all)
         self.cylSoilidx = [] # perirhizal cylinders id on local thread without airSegments ( = self.eidx - airsegs)
@@ -401,6 +404,30 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
         self.seg2cell = comm.bcast(self.seg2cell, root = 0)    
         self.cell2seg = comm.bcast(self.cell2seg, root = 0) 
         self.organTypes =np.array( comm.bcast(self.organTypes, root = 0) ) 
+        self.restart_cylinder_faces = {}
+        for gId, (centers, root_radius) in self.restart_cylinder_geometry.items():
+            if gId >= len(self.radii):
+                raise ValueError(
+                    f"Saved cylinder geometry references missing segment {gId}")
+            centers = np.asarray(centers, dtype=float).reshape(-1)
+            if len(centers) != self.NC - 1:
+                raise ValueError(
+                    f"Saved cylinder grid for segment {gId} has "
+                    f"{len(centers)} cells; expected {self.NC - 1}")
+            if not np.all(np.isfinite(centers)) or np.any(np.diff(centers) <= 0.):
+                raise ValueError(
+                    f"Saved cylinder coordinates are invalid for segment {gId}")
+            faces = np.empty(len(centers) + 1, dtype=float)
+            faces[0] = root_radius
+            for cell_index, center in enumerate(centers):
+                faces[cell_index + 1] = 2. * center - faces[cell_index]
+            if not np.all(np.isfinite(faces)) or np.any(np.diff(faces) <= 0.):
+                raise ValueError(
+                    f"Could not reconstruct increasing cylinder faces for "
+                    f"segment {gId} from saved coordinates and root radius")
+            self.radii[gId] = root_radius
+            self.outer_radii[gId] = faces[-1]
+            self.restart_cylinder_faces[gId] = faces
         self.rhizoVol = (self.outer_radii**2 - np.array(self.radii)**2)*np.pi*self.seg_length
         
         # get gloab indx of the new segments
@@ -466,12 +493,15 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
         if len(self.eidx_all_) > 0:
             self.set3Dfrom1Ddata(self.getCellIds())
         
-        self.broadcastPlantShape() # compute and share plant data from thread 0 
+        self.broadcastPlantShape()
         
         self.finishedUpdate = False
         
         self.eidx = np.concatenate((self.eidx,np.array(self.newEidx, dtype = np.int64)), dtype = np.int64) # 1d model global id on this thread
-        self.eidx_all_ = comm.bcast(self._flat0(comm.gather(self.eidx, root=0)), root=0)# all segs
+        gathered_eidx = comm.gather(self.eidx, root=0)
+
+        flat_eidx = self._flat0(gathered_eidx)
+        self.eidx_all_ = comm.bcast(flat_eidx, root=0)
         
         if rank==0:
             assert len(self.eidx_all_) == len(list(set(list(self.eidx_all_))))
@@ -630,9 +660,13 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
                         raise Exception
 
 
-        except:
-            self.printData('updateAfter')
-            raise Exception
+        # except:
+        #     self.printData('updateAfter')
+        #     raise Exception
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            raise
             
         self.cylSoilidx = np.array([gId for lId, gId in enumerate(self.eidx) if (not isinstance(self.cyls[lId], AirSegment))])
         self.cylsSoil = np.array([cyl for cyl in self.cyls if (not isinstance(cyl, AirSegment))])
@@ -688,6 +722,36 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
         if rank == 0:
             watVol = self.soil_W1d_perVoxelAfter # cm3 W
             soilVol = self.soilModel.CellVolumes[cellsWithRoot] # cm3 scv
+            cylinderVol = np.array([
+                self.rhizoVol[self.getIdCyllMPI(cellId)[0]].sum()
+                for cellId in cellsWithRoot
+            ])
+            invalid_volume = np.flatnonzero(
+                np.abs(cylinderVol - soilVol) > 1e-10)
+            if len(invalid_volume):
+                bad_cells = [
+                    (int(cellsWithRoot[i]), float(cylinderVol[i]),
+                     float(soilVol[i]))
+                    for i in invalid_volume
+                ]
+                raise RuntimeError(
+                    "Rhizosphere cylinder volumes do not match their bulk-soil "
+                    f"volumes (cell, cylinder, bulk): {bad_cells}")
+            watCont = watVol / soilVol
+            invalid_theta = np.flatnonzero(
+                (watCont < self.vg_soil.theta_R - 1e-12) |
+                (watCont > self.vg_soil.theta_S + 1e-12))
+            if len(invalid_theta):
+                bad_cells = [
+                    (int(cellsWithRoot[i]), float(watCont[i]),
+                     float(watVol[i]), float(soilVol[i]),
+                     self.getIdCyllMPI(cellsWithRoot[i])[0].tolist())
+                    for i in invalid_theta
+                ]
+                raise RuntimeError(
+                    "Cylinder water-content aggregate is outside the soil "
+                    "bounds (cell, theta, water volume, cell volume, "
+                    f"segments): {bad_cells}")
             # mol wat = cm3 W * [mol wat/m3 wat] * m3/cm3
             watMol = watVol*(self.soilModel.molarDensityWat_m3*1e-6)
             # mol soil = cm3 scv * [mol soil/m3 scv] * m3/cm3
@@ -699,7 +763,7 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
         phead_Pa = self.soilModel.getSolution(0) # Pa
         
         if rank == 0:
-            watCont = watVol/soilVol # cm3 w/cm3 soil
+            # watCont = watVol/soilVol # cm3 w/cm3 soil
             phead_Pa1d = self.soilModel.to_pa( np.array([vg.pressure_head( wc, self.vg_soil) for wc in watCont])) # cm to Pa
             phead_Pa[cellsWithRoot] = phead_Pa1d
             
@@ -972,6 +1036,48 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
                  'mol_rhizo',mol_rhizo)
         return self.getXcyl(data2share=mol_rhizo, idCyll_ = idCyls,doSum=doSum, reOrder=reOrder)
         
+    def getContentCyl_sri(self,idCyls=None, idComp=1, doSum = True, reOrder = True, verbose=False):#mol
+        localIdCyls =   self.getLocalIdCyls(idCyls)    
+        if self.numSoluteComp > 0:
+            mol_rhizo = np.array([self.cyls[i].getContent( idComp)[0] for i in localIdCyls ]) #cm3
+        else:
+            mol_rhizo = np.array([0. for i in localIdCyls ]) 
+        try:
+            assert mol_rhizo.shape == (len(localIdCyls),)
+        except:
+            print(' mol_rhizo.shape , (len(localIdCyls),)',rank, mol_rhizo.shape , (len(localIdCyls),))
+            raise Exception
+        if verbose:
+            print(' mol_rhizo.shape , (len(localIdCyls),)',rank, mol_rhizo.shape , (len(localIdCyls),),
+                 'mol_rhizo',mol_rhizo)
+        return self.getXcyl(data2share=mol_rhizo, idCyll_ = idCyls,doSum=doSum, reOrder=reOrder)
+        
+        
+    def getContentCyl_all(self,idCyls=None, idComp=1, doSum = True, reOrder = True, verbose=False):#mol
+        localIdCyls =   self.getLocalIdCyls(idCyls)    
+        
+        contents = [np.asarray(self.cyls[i].getContent(idComp)[:], dtype=float)for i in localIdCyls]
+        local_max = max((len(values) for values in contents), default=0)
+        max_len = comm.allreduce(local_max, op=MPI.MAX)
+        mol_rhizo = np.full((len(contents), max_len), np.nan)
+        if self.numSoluteComp > 0:
+            # mol_rhizo = np.array([self.cyls[i].getContent( idComp)[0] for i in localIdCyls ]) #cm3
+            for row, values in enumerate(contents):
+                mol_rhizo[row, :len(values)] = values
+        else:
+            # mol_rhizo = np.array([0. for i in localIdCyls ]) 
+            for row, values in enumerate(contents):
+                mol_rhizo[row, :len(values)] = 0.0
+        try:
+            assert mol_rhizo.shape[0] == len(localIdCyls)
+        except:
+            print(' mol_rhizo.shape , (len(localIdCyls),)',rank, mol_rhizo.shape , (len(localIdCyls),))
+            raise Exception
+        if verbose:
+            print(' mol_rhizo.shape , (len(localIdCyls),)',rank, mol_rhizo.shape , (len(localIdCyls),),
+                 'mol_rhizo',mol_rhizo)
+        return self.getXcyl(data2share=mol_rhizo, idCyll_ = idCyls,doSum=doSum, reOrder=reOrder)
+        
     def getTotCContentAll(self,idCyls=None, doSum = True, reOrder = True):#mol
         localIdCyls =   self.getLocalIdCyls(idCyls) 
         if self.numSoluteComp > 0:
@@ -995,6 +1101,24 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
         wat_rhizo = np.array([self.cyls[i].getWaterVolumesCyl().sum() for i in localIdCyls ])
         return self.getXcyl(data2share=wat_rhizo, idCyll_ = idCyls,doSum=doSum, reOrder=reOrder)
         
+    def getWaterVolumesCyl_sri(self,idCyls=None, doSum = True, reOrder = True, verbose = False):#cm3
+        localIdCyls =   self.getLocalIdCyls(idCyls)         
+        wat_rhizo = np.array([self.cyls[i].getWaterVolumesCyl()[0] for i in localIdCyls ])
+        return self.getXcyl(data2share=wat_rhizo, idCyll_ = idCyls,doSum=doSum, reOrder=reOrder)
+
+    def getWaterVolumesCyl_all(self, idCyls=None, doSum=True, reOrder=True, verbose=False):  # cm3
+        localIdCyls = self.getLocalIdCyls(idCyls)
+        contents = [np.asarray(self.cyls[i].getWaterVolumesCyl()[:], dtype=float) for i in localIdCyls]
+
+        local_max = max((len(v) for v in contents), default=0)
+        max_len = MPI.COMM_WORLD.allreduce(local_max, op=MPI.MAX)  # global maximum
+
+        wat_rhizo = np.full((len(contents), max_len), np.nan)
+        for row, values in enumerate(contents):
+            wat_rhizo[row, :len(values)] = values
+        return self.getXcyl(data2share=wat_rhizo, idCyll_=idCyls, doSum=doSum, reOrder=reOrder)
+      
+        
     def getVolumesCyl(self,idCyls=None,idCylsAll=None,  doSum = True, reOrder = True):#cm3
         if self.finishedUpdate:
             if rank == 0:
@@ -1016,6 +1140,42 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
             localIdCyls =   self.getLocalIdCyls(idCyls)                     
             V_rhizo = np.array([sum(self.cyls[i].getCellVolumes()) for i in localIdCyls ]) #cm3
             return self.getXcyl(data2share=V_rhizo,idCyll_ = idCyls, doSum=doSum, reOrder=reOrder)
+            
+    def getVolumesCyl_sri(self,idCyls=None,idCylsAll=None,  doSum = True, reOrder = True):#cm3
+        if self.finishedUpdate:
+            if rank == 0:
+                if idCylsAll is None:
+                    # no need to use eidx_all_: rhizoVol is already in correct order
+                    idCylsAll = np.array([i for i in range(len(self.eidx_all_))])# self.eidx_all_
+                V_rhizo = self.rhizoVol[idCylsAll]         
+                if doSum and (not isinstance(V_rhizo, numbers.Number)):
+                    try:
+                        V_rhizo = V_rhizo[0]
+                    except:
+                        print('getVolumesCyl V_rhizo',V_rhizo,idCylsAll,
+                              self.rhizoVol[idCylsAll],self.rhizoVol)
+                        raise Exception
+                return V_rhizo 
+            else:
+                return np.array([])   
+        else:
+            localIdCyls =   self.getLocalIdCyls(idCyls)                     
+            V_rhizo = np.array([(self.cyls[i].getCellVolumes()[0]) for i in localIdCyls ]) #cm3
+            return self.getXcyl(data2share=V_rhizo,idCyll_ = idCyls, doSum=doSum, reOrder=reOrder)
+            
+            
+    # def getVolumesCyl_all(self,idCyls=None,idCylsAll=None,  doSum = True, reOrder = True):#cm3
+        # localIdCyls =   self.getLocalIdCyls(idCyls)       
+        
+        # # V_rhizo = np.array([(self.cyls[i].getCellVolumes()[0]) for i in localIdCyls ]) #cm3
+        
+        # contents = [np.asarray(self.cyls[i].getCellVolumes()[:], dtype=float)for i in localIdCyls]
+        # max_len = max((len(values) for values in contents), default=0)
+        # V_rhizo = np.full((len(contents), max_len), np.nan)
+        # for row, values in enumerate(contents):
+            # V_rhizo[row, :len(values)] = values
+            
+        # return self.getXcyl(data2share=V_rhizo,idCyll_ = idCyls, doSum=doSum, reOrder=reOrder)
         
     def getKrw(self,idCyls=None):#[-] unitless
         doSum = False
@@ -1058,8 +1218,8 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
                 if rank == 0:
                     res_CC = ( mol_rhizo)/(V_tot)#mol/m3 or mol
                     if res_CC < 0:
-                        print("res_CC < 0:",rank , idComp,  mol_rhizo,V_tot ,V_rhizo, flush=True)
-                        print(idCyls, idSegs, idCell, flush=True)
+                        print("res_CC < 0:",rank , idComp,  mol_rhizo,V_tot ,V_rhizo)
+                        print(idCyls, idSegs, idCell)
                         raise Exception
                     contentOrKonz[idCell] =  res_CC   
         return contentOrKonz
@@ -1554,8 +1714,11 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
             cyl.setVGParameters([self.soil])
             lb = self.logbase
             
-            points = np.logspace(np.log(a_in) / np.log(lb), np.log(a_out) / np.log(lb), 
-                                 self.NC, base = lb)
+            points = self.restart_cylinder_faces.get(gId)
+            if points is None:
+                points = np.logspace(
+                    np.log(a_in) / np.log(lb), np.log(a_out) / np.log(lb),
+                    self.NC, base = lb)
             
             cyl.createGrid1d(points)# cm
                 
@@ -1838,8 +2001,62 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
         concentration = self.gather(rsx,root=0)#self._flat0() #self._map( )
         return concentration
 
+    def get_concentrationOrContent_sri(self, compId, concentration = True):  #at the soil root interface 
+        """ content or concentration of solute or water  at the soil root interface"""
+        isAirSegs = self.airSegs 
+        if self.mode.startswith("dumux"):
+            if compId == 0: # water
+                V_rhizo = self.getVolumesCyl_sri(doSum = False, reOrder = True)#[cm3]
+                contentRhizo = self.getWaterVolumesCyl_sri(doSum = False, reOrder = True) # cm3
+            else:
+                isDissolved = (compId <= self.numDissolvedSoluteComp)
+                if isDissolved: 
+                    V_rhizo = self.getWaterVolumesCyl_sri(doSum = False, reOrder = True) # cm3
+                    if (len(isAirSegs)>1) and (rank==0):
+                        V_rhizo[isAirSegs] = 1 # avoid RuntimeWarning: invalid value encountered in true_divide                    
+                else:
+                    V_rhizo = self.getVolumesCyl_sri(doSum = False, reOrder = True) #[cm3]                
+                contentRhizo = self.getContentCyl_sri(idComp=compId, doSum = False, reOrder = True)# mol
+            if (len(isAirSegs)>1) and (rank==0):
+                assert (contentRhizo[isAirSegs] == 0.).all() #no solutes in the space around the air segments
 
+            if not concentration:
+                return contentRhizo
+            concentration = contentRhizo/V_rhizo
+            if (len(isAirSegs)>1) and (rank==0):
+                concentration[isAirSegs] = np.nan
+            return concentration # mol/cm3
+        else:
+            raise Exception("RhizoMappedSegments.get_inner_concentrations: Warning, mode {:s} unknown".format(self.mode))
+        concentration = self.gather(rsx,root=0)#self._flat0() #self._map( )
+        return concentration
 
+    def get_hotspot_volume(self, compId, threshold, concentration = True):  
+        """ water volume with dissolved concentration above hotspot threshold"""
+        isAirSegs = self.airSegs 
+        if self.mode.startswith("dumux"):
+            V_rhizo = self.getWaterVolumesCyl_all(doSum = False, reOrder = True) # cm3
+            contentRhizo = self.getContentCyl_all(idComp=compId, doSum = False, reOrder = True)# mol
+            if rank != 0:
+                return np.empty((0, len(threshold)))
+
+            if (len(isAirSegs)>1) and (rank==0):
+                V_rhizo[isAirSegs] = 1 # avoid RuntimeWarning: invalid value encountered in true_divide                    
+              
+            # if (len(isAirSegs)>1) and (rank==0):
+                # assert (contentRhizo[isAirSegs] == 0.).all() #no solutes in the space around the air segments
+
+            concentration = contentRhizo/V_rhizo
+            if (len(isAirSegs)>1) and (rank==0):
+                concentration[isAirSegs] = np.nan
+            
+            hotspot_volume = np.stack([np.sum(V_rhizo * (concentration > t), axis=1) for t in threshold], axis=1)
+            return hotspot_volume # cm3 water
+        else:
+            raise Exception("RhizoMappedSegments.get_inner_concentrations: Warning, mode {:s} unknown".format(self.mode))
+        hotspot_volumes = self.gather(rsx,root=0)#self._flat0() #self._map( )
+        return hotspot_volume
+        
     def _initialize_flux_storage(self):
         """Initialize flux storage arrays for post-processing."""
         self.seg_fluxes_limited = np.full(len(self.cyls), np.nan)
@@ -2249,7 +2466,17 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
                     cyl.reset();
                     cyl.createNewtonSolver()
                     didReset = True
-                elif (n_iter_solve < 8) and (( inner_fluxes_water_temp < 0 or outer_fluxes_water_temp < 0) or (min(outer_fluxes_solMucil_temp) <0. or min(inner_fluxes_solMucil_temp)<0.)): #
+                elif (n_iter_solve < 8) and (
+                    (inner_fluxes_water_temp < 0 or outer_fluxes_water_temp < 0)
+                    or (
+                        inner_fluxes_solMucil_temp.size > 0
+                        and outer_fluxes_solMucil_temp.size > 0
+                        and (
+                            np.min(outer_fluxes_solMucil_temp) < 0.
+                            or np.min(inner_fluxes_solMucil_temp) < 0.
+                        )
+                    )
+                ):
                     cyl.reset();didReset = True # do reset before re.-distributing the sink
                     inner_fluxes_water_temp, outer_fluxes_water_temp, inner_fluxes_solMucil_temp, outer_fluxes_solMucil_temp = self._adjust_fluxes(cyl,dt,  inner_fluxes_water_temp, outer_fluxes_water_temp, inner_fluxes_solMucil_temp, outer_fluxes_solMucil_temp,n_iter_solve, errorCOnly, errorWOnly)
                             
@@ -2330,13 +2557,25 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
                        errorCOnly, errorWOnly):
         l = cyl.segLength
         gId = cyl.gId
+        has_solute_fluxes = (
+            inner_fluxes_solMucil_temp.size > 0
+            and outer_fluxes_solMucil.size > 0
+        )
         if (n_iter_solve < 8):                   
             divVale = 0.9
         else:
             print(rank,'gId',gId,'lId',lId,'ERROR, setting fluxes to 0. errorCOnly',errorCOnly,errorWOnly)
             divVale = 0.
         # water
-        if (not errorCOnly) or (errorWOnly) or (min(outer_fluxes_solMucil) >0. and min(inner_fluxes_solMucil_temp)>0.):
+        if (
+            (not errorCOnly)
+            or errorWOnly
+            or (
+                has_solute_fluxes
+                and np.min(outer_fluxes_solMucil) > 0.
+                and np.min(inner_fluxes_solMucil_temp) > 0.
+            )
+        ):
             if (inner_fluxes_water_temp < 0 or outer_fluxes_water_temp < 0) and (inner_fluxes_water_temp <= outer_fluxes_water_temp):
                 inner_fluxes_water_temp *=divVale
                 qIn = inner_fluxes_water_temp/ (2 * np.pi * self.radii[gId] * l) # [cm3/day] -> [cm /day]
@@ -2348,17 +2587,35 @@ class RhizoMappedSegments(Perirhizal):#pb.MappedPlant):
                 outer_fluxes_water_temp = sum(qOut) # maybe outer_fluxes_water_temp was re-adjusted inside distributeSource
                     
         # solutes
-        if (not self.doSoluteUptake) and (min(outer_fluxes_solMucil) <0. or min(inner_fluxes_solMucil_temp)<0.) and (min(inner_fluxes_solMucil_temp) <= min(outer_fluxes_solMucil)):
-            inner_fluxes_solMucil_temp[np.where(inner_fluxes_solMucil_temp == min(inner_fluxes_solMucil_temp))] *=divVale
-            valueBotBC[:self.numDissolvedSoluteComp] = inner_fluxes_solMucil_temp/ (2 * np.pi * self.radii[gId] * l) # [cm3/day] -> [cm /day]
-            cyl.setSoluteBotBC(self.typeBC, valueBotBC)
-            
-        elif (min(outer_fluxes_solMucil) <0. or min(inner_fluxes_solMucil_temp)<0.):
-            outer_fluxes_solMucil[np.where(outer_fluxes_solMucil == min(outer_fluxes_solMucil))] *= divVale # or id where getSolution < 0
-            QflowOutCellLim = cyl.distributeSources(dt, outer_fluxes_solMucil, inner_fluxes_solMucil_temp * dt,
-                                      np.array([nc+1 for nc in range(self.numDissolvedSoluteComp)]), plantM=self)
-            for jj in range(self.numDissolvedSoluteComp):
-                outer_fluxes_solMucil[jj] = sum(QflowOutCellLim[jj]) # maybe outer_fluxes_solMucil was re-adjusted inside distribSource
+        if has_solute_fluxes:
+            min_outer_solute_flux = np.min(outer_fluxes_solMucil)
+            min_inner_solute_flux = np.min(inner_fluxes_solMucil_temp)
+            if (
+                (not self.doSoluteUptake)
+                and (
+                    min_outer_solute_flux < 0.
+                    or min_inner_solute_flux < 0.
+                )
+                and min_inner_solute_flux <= min_outer_solute_flux
+            ):
+                inner_fluxes_solMucil_temp[
+                    np.where(inner_fluxes_solMucil_temp == min_inner_solute_flux)
+                ] *= divVale
+                valueBotBC[:self.numDissolvedSoluteComp] = (
+                    inner_fluxes_solMucil_temp / (2 * np.pi * self.radii[gId] * l)
+                )
+                cyl.setSoluteBotBC(self.typeBC, valueBotBC)
+
+            elif min_outer_solute_flux < 0. or min_inner_solute_flux < 0.:
+                outer_fluxes_solMucil[
+                    np.where(outer_fluxes_solMucil == min_outer_solute_flux)
+                ] *= divVale
+                QflowOutCellLim = cyl.distributeSources(
+                    dt, outer_fluxes_solMucil, inner_fluxes_solMucil_temp * dt,
+                    np.array([nc + 1 for nc in range(self.numDissolvedSoluteComp)]),
+                    plantM=self)
+                for jj in range(self.numDissolvedSoluteComp):
+                    outer_fluxes_solMucil[jj] = sum(QflowOutCellLim[jj])
                                                    
         return inner_fluxes_water_temp, outer_fluxes_water_temp, inner_fluxes_solMucil_temp, outer_fluxes_solMucil
         

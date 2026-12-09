@@ -243,7 +243,6 @@ class exudateDataStorage():
             Nc_shoot = len(self.perirhizalModel.ms.getShootSegments())
             Q_Exud_i_seg_shoot = np.zeros(Nc_shoot)
             #exud_ = np.full(len(exud[0]),1.)
-            print('increase manually exud to micromol <== TODO is this remark still true? ')
             self.Q_Exud_i_seg = np.concatenate((Q_Exud_i_seg_shoot, exud))*dt # mol/seg/dt
             airSegsId = self.perirhizalModel.airSegs
             if len(airSegsId)>0:
@@ -375,6 +374,63 @@ def computeAnalysticalRSI(perirhizalModel):
     raise Exception
     
     
+def updateRsxInput(perirhizalModel, fpit_Helper, n_iter_):
+    """ update of the root-soil interface heads that are used as input of the plant model
+        (fixed-point update x_{k+1} = x_k + omega_k * r_k, with residual r_k = g(x_k) - x_k,
+        x_k = fpit_Helper.rsx_input, g(x_k) = fpit_Helper.rsx_old = interface heads returned by the 1d models)
+        Segments without soil contact (air / shoot segments, soilK = inf) do not couple to the soil
+        and their 'interface head' is just the weather-dependent air potential: they always use omega = 1.
+        perirhizalModel.rsxScheme:
+            'legacy'    : original scheme (last iterate for n_iter_ < 4, then mean of all previous iterates)
+            'damped'    : fixed under-relaxation with omega = perirhizalModel.rsxRelax
+            'aitken'    : one adaptive (Aitken) omega for all soil segments
+            'aitken_seg': adaptive (Aitken / secant) omega for each segment separately
+            (rsxRelax is the first omega of the adaptive schemes)
+    """
+    scheme = getattr(perirhizalModel, 'rsxScheme', 'legacy')
+    omega0 = getattr(perirhizalModel, 'rsxRelax', 1.)
+    omegaMax = float(getattr(perirhizalModel, 'rsxOmegaMax', 1.))
+    if scheme == 'legacy':
+        if n_iter_ < 4:
+            return fpit_Helper.rsx_old
+        return np.array(fpit_Helper.rsx_olds).mean(0)
+    if n_iter_ == 0:  # new time step: start from the last known interface heads
+        fpit_Helper.aitkenPrev = None
+        return fpit_Helper.rsx_old
+    x = np.asarray(fpit_Helper.rsx_input, dtype = float)
+    r = np.asarray(fpit_Helper.rsx_old, dtype = float) - x
+    soilK = getattr(fpit_Helper, 'soilK', None)
+    if (soilK is not None) and (len(soilK) == len(x)):
+        soilSeg = np.isfinite(np.asarray(soilK, dtype = float))
+    else:
+        soilSeg = np.ones(len(x), dtype = bool)
+    omega = np.full(len(x), float(omega0))
+    if scheme in ('aitken', 'aitken_seg'):
+        prev = getattr(fpit_Helper, 'aitkenPrev', None)
+        if (prev is not None) and (len(prev[0]) == len(r)):
+            r_prev, omega_prev = prev
+            dr = r - r_prev
+            if scheme == 'aitken_seg':
+                valid = np.isfinite(dr) & np.isfinite(r_prev) & (np.abs(dr) > 1e-9 + 1e-3 * np.abs(r_prev))
+                with np.errstate(divide = 'ignore', invalid = 'ignore'):
+                    om = -omega_prev * r_prev / dr
+                valid &= np.isfinite(om)
+                omega = np.where(valid, np.clip(om, 0.1, omegaMax), omega_prev)
+            else:
+                w2 = 1. / np.maximum(np.abs(x), 10.) ** 2  # weights: same relative scaling as the error metric
+                ok = soilSeg & np.isfinite(dr) & np.isfinite(r_prev) & np.isfinite(w2)
+                denom = np.sum(w2[ok] * dr[ok] * dr[ok])
+                if denom > 1e-30:
+                    om = -np.mean(omega_prev[ok]) * np.sum(w2[ok] * r_prev[ok] * dr[ok]) / denom
+                    omega = np.full(len(x), float(np.clip(om, 0.1, 1.)))
+                else:
+                    omega = omega_prev.copy()
+    omega = np.where(soilSeg, omega, 1.)
+    if scheme in ('aitken', 'aitken_seg'):
+        fpit_Helper.aitkenPrev = (r.copy(), omega.copy())
+    return x + omega * r
+
+
 def computeWaterFlow(fpit_Helper, perirhizalModel, plantModel, rs_age_i_dt, dt):
     """
         
@@ -402,10 +458,7 @@ def computeWaterFlow(fpit_Helper, perirhizalModel, plantModel, rs_age_i_dt, dt):
         else:
             n_iter_ = fpit_Helper.n_iter
         if  perirhizalModel.rsiCompMethod == 0:
-            if n_iter_ < 4:
-                fpit_Helper.rsx_input = fpit_Helper.rsx_old
-            else:
-                fpit_Helper.rsx_input = np.array(fpit_Helper.rsx_olds).mean(0)
+            fpit_Helper.rsx_input = updateRsxInput(perirhizalModel, fpit_Helper, n_iter_)
         elif  perirhizalModel.rsiCompMethod == 1:        
             if n_iter_ < 20:
                 fpit_Helper.rsx_input = computeAnalysticalRSI()

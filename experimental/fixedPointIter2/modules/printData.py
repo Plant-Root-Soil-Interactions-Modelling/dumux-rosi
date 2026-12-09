@@ -15,7 +15,6 @@ from helpfull import write_file_array, write_file_float, div0, div0f
 import vtk_plot_adapted as vp
 import vtk
 import vtk.util.numpy_support as numpy_support
-#from pyevtk.hl import gridToVTK
 
 def initialPrint(plant):
     """ put headings on files which will be filled later """
@@ -49,7 +48,8 @@ def initialPrint(plant):
         
 def printPlantShape(rs,r, results_dir):
     """ store plant shape data after doing growth simulation"""
-    write_file_array('seg2cell_keys',rs.seg2cell,directory_ =results_dir, 
+    write_file_array('seg2cell_keys',np.array(list(rs.seg2cell.keys())),
+                     directory_ =results_dir,
                              fileType = '.csv')
     write_file_array('seg2cell_vals',np.array(list(rs.seg2cell.values())),
                      directory_ =results_dir, fileType = '.csv')
@@ -87,7 +87,8 @@ def printPlantShape(rs,r, results_dir):
     
 def printRSShape(rs,r, results_dir):
     """ store plant shape data after doing growth simulation"""
-    write_file_array('seg2cell_keys',rs.seg2cell,directory_ =results_dir, 
+    write_file_array('seg2cell_keys',np.array(list(rs.seg2cell.keys())),
+                     directory_ =results_dir,
                              fileType = '.csv')
     write_file_array('seg2cell_vals',np.array(list(rs.seg2cell.values())),
                      directory_ =results_dir, fileType = '.csv')
@@ -99,23 +100,14 @@ def printRSShape(rs,r, results_dir):
     surf = length_Segs*np.array(r.rs.radii)**2*np.pi
     write_file_array("root_surf", np.array(surf), directory_ =results_dir)
     orgs = r.plant.getOrgans(-1, False)
-    #parentorgid = np.array([org.getParent().getId() for org in orgs])
-    #parentNidx = np.array([org.getParent().getNodeId(org.parentNI) for org in orgs])
-    #id_orgs = np.array([org.getId() for org in orgs])
-    #ot_orgs = np.array([org.organType() for org in orgs])
-    #st_orgs = np.array([org.getParameter("subType") for org in orgs])
-    #lenOrg = np.array([org.getLength(False) for org in orgs])   
-    #write_file_array("id_orgs", id_orgs, directory_ =results_dir)
-    #write_file_array("ot_orgs", ot_orgs, directory_ =results_dir)
-    #write_file_array("st_orgs", st_orgs, directory_ =results_dir)  
-    #write_file_array("lenOrg", lenOrg, directory_ =results_dir) 
-    #write_file_array("parentNidx", parentNidx, directory_ =results_dir) 
 
     write_file_array("nodes_X",
                      np.array([tempnode[0] for tempnode in r.get_nodes()]), 
                      directory_ =results_dir)
     write_file_array("nodes_Y", np.array([tempnode[1] for tempnode in r.get_nodes()]), directory_ =results_dir)
     write_file_array("nodes_Z", np.array([tempnode[2] for tempnode in r.get_nodes()]), directory_ =results_dir)
+    
+    write_file_array("nodeCTs", np.array(r.rs.nodeCTs), directory_ =results_dir)
     if len(orgs)>0: 
         idPerNode = np.concatenate([
             np.full(org.getNumberOfNodes()-1,org.getId()) for org in orgs]).reshape(-1)
@@ -145,7 +137,7 @@ def printDiff1d3d(perirhizalModel, s, dt):
                              perirhizalModel.getContentCyl(idComp = nc+1, doSum = False, reOrder = True), 
                              directory_ =results_dir, fileType = '.csv') 
             
-
+    
     write_file_array("pHead", np.array(s.getSolutionHead()), directory_ =results_dir, fileType = '.csv') 
     write_file_array("theta", np.array(s.getWaterContent()), directory_ =results_dir, fileType = '.csv') 
     write_file_array("watVol", np.array(s.getWaterVolumes()), directory_ =results_dir, fileType = '.csv') 
@@ -198,20 +190,34 @@ def printDiff1d3d(perirhizalModel, s, dt):
         write_file_array('TotC_macro', np.array(TotC_macro), directory_ =results_dir, fileType = '.csv' )
         write_file_array('WaterC_macro', np.array(WaterC_macro), directory_ =results_dir, fileType = '.csv' )
         
-def printTimeAndError(rs, rs_age):
+def printTimeAndError(rs, rs_age, soil_model=None):
     """
         get sum of the (resp. max) error/difference between 1d and 3d model for each element (water + solutes)
     """
     results_dir = rs.results_dir
+    if soil_model is not None:
+        write_file_array(
+            "restart_pHead", np.array(soil_model.getSolutionHead()),
+            directory_=results_dir, fileType=".csv")
+        for component in range(1, soil_model.numSoluteComp + 1):
+            write_file_array(
+                f"restart_solution_{component}",
+                np.array(soil_model.getSolution(component)),
+                directory_=results_dir, fileType=".csv")
+        write_file_array(
+            "restart_state_time", np.array([rs_age]),
+            directory_=results_dir)
     write_file_array("time", np.array([rs_age,0.]), directory_ =results_dir)
     write_file_array("sumErrors1ds3ds", np.concatenate((rs.sumDiff1d3dCW_abs, rs.sumDiff1d3dCW_rel)), directory_ =results_dir, fileType = '.csv')
     write_file_array("maxErrors1ds3ds", np.concatenate((rs.maxDiff1d3dCW_abs, rs.maxDiff1d3dCW_rel)), directory_ =results_dir, fileType = '.csv') 
-    
-    
-def printOutput(rs_age, perirhizalModel, phloemDataStorage, plantModel):
+
+
+def printOutput(rs_age, perirhizalModel, phloemDataStorage, plantModel,
+                hotspot_thresh=None, hotspot_vols=None):
     """ print and save outputs of phloem flow and photosynthesis"""
     results_dir = perirhizalModel.results_dir
     
+    write_file_array("psiXyl", plantModel.psiXyl, directory_ =results_dir)
     write_file_float("trans", plantModel.TranspirationCumul, directory_ =results_dir)
     for jj in range(perirhizalModel.soilModel.numFluidComp):
         write_file_array("seg_fluxes"+str(jj), plantModel.seg_fluxes[jj] , directory_ =results_dir, fileType = '.csv')
@@ -239,6 +245,8 @@ def printOutput(rs_age, perirhizalModel, phloemDataStorage, plantModel):
                          directory_ =results_dir)
         write_file_array("rhizoSegsId", np.array(perirhizalModel.rhizoSegsId), 
                          directory_ =results_dir)
+        write_file_array("rhizoCellId", np.array(perirhizalModel.cellWithRoots), 
+                         directory_ =results_dir)
         write_file_array("volST", phloemDataStorage.volST, directory_ =results_dir)
         write_file_array("volMeso", phloemDataStorage.volMeso, directory_ =results_dir)
         write_file_array("Q_ST", phloemDataStorage.Q_ST, directory_ =results_dir)#mmol
@@ -264,14 +272,12 @@ def printOutput(rs_age, perirhizalModel, phloemDataStorage, plantModel):
         write_file_float("Q_Mucil_tot", phloemDataStorage.Q_Mucil_cumul, directory_ =results_dir)
         
         write_file_float("Q_Ag", phloemDataStorage.Q_in, directory_ =results_dir)
-        write_file_array("psiXyl", plantModel.psiXyl, directory_ =results_dir)
         write_file_array("Fpsi", plantModel.Fpsi, directory_ =results_dir)
         write_file_array("fw", plantModel.fw, directory_ =results_dir)
         write_file_array("gco2", plantModel.gco2, directory_ =results_dir)
         write_file_array("Q_Ag_dot", plantModel.AgPhl, directory_ =results_dir)
         write_file_array("C_rsi", np.array(plantModel.Csoil_seg ), 
                          directory_ =results_dir)#mmol/cm3
-        write_file_array("transrate",plantModel.Jw, directory_ =results_dir, fileType = '.csv')
         
         write_file_array("errorsPlant", np.array([phloemDataStorage.error_st_abs,
                                                   phloemDataStorage.error_st_rel,#cumulative
@@ -283,7 +289,8 @@ def printOutput(rs_age, perirhizalModel, phloemDataStorage, plantModel):
                          directory_ =results_dir)
         write_file_array("rhizoSegsId", np.array(perirhizalModel.rhizoSegsId), 
                          directory_ =results_dir)
-
+        write_file_array("rhizoCellId", np.array(perirhizalModel.cellWithRoots), 
+                         directory_ =results_dir)
         write_file_array("Q_Mucil", phloemDataStorage.Q_Mucil, directory_ =results_dir)
         write_file_array("Q_Exud", phloemDataStorage.Q_Exud, directory_ =results_dir) #exudation per segment per time step
         
@@ -292,9 +299,13 @@ def printOutput(rs_age, perirhizalModel, phloemDataStorage, plantModel):
         write_file_float("Q_Exud_tot", phloemDataStorage.Q_Exud_cumul, directory_ =results_dir) # mol/plant, cumulative exudation of Exud_i
         write_file_float("Q_Mucil_tot", phloemDataStorage.Q_Mucil_cumul, directory_ =results_dir)
         
-        write_file_array("psiXyl", plantModel.psiXyl, directory_ =results_dir)
-        # write_file_array("transrate",plantModel.Jw, directory_ =results_dir, fileType = '.csv')
-        
+       
+        if hotspot_thresh:
+            if hotspot_vols is None:
+                raise ValueError("hotspot_vols must be computed collectively before printOutput")
+            hotspot_vols = np.asarray(hotspot_vols)
+            for i, vol in enumerate(hotspot_vols.T, start=1):
+                write_file_array(f"hotspot_vol{i}", vol, directory_=results_dir)
 
 def printCylData(perirhizalModel, rs_age):
     """ print data of each perirhizal model"""
@@ -380,8 +391,8 @@ def getAndPrintErrorRates(perirhizalModel, plantModel, s, phloemData):
 
         
 
-def doVTPplots(vtpindx, perirhizalModel, plantModel, s, 
-                soilTextureAndShape,datas = [], datasName=[], 
+def doVTPplots(vtpindx, perirhizalModel, plantModel, s, soilTextureAndShape,
+                datas, datasName, 
                 initPrint=False, doSolutes= False):
     """ vtp plots for water and C components in 3d soil and at root-soil
         interface 
@@ -391,7 +402,7 @@ def doVTPplots(vtpindx, perirhizalModel, plantModel, s,
         vp.plot_plant(plantModel.plant,p_name =datasName,
                             vals =datas, 
                             filename =results_dir+"vtpvti/plantAt"+ str(vtpindx), 
-                      range_ = [0,5000])
+                      range_ = [0,0])
     if not initPrint:
         cell_volumes = s.getCellVolumes()
         # otherwise the shoot looks weird
@@ -416,21 +427,22 @@ def doVTPplots(vtpindx, perirhizalModel, plantModel, s,
 
         if doSolutes:        
             for i in range(1, perirhizalModel.numComp):
-                extraArray_ = perirhizalModel.soilModel.getSolution(i) * perirhizalModel.phaseDensity(i)/1e6
+                extraArray_ = perirhizalModel.soilModel.getSolution(i) * perirhizalModel.phaseDensity(i)/1e6 #mol/mol water/soil --> mol/m^3 water/ soil -->mol/cm^3 water/ soil
+                
 
                 if not getConcentration:
                     extraArrayName_ = "C"+str(i)+" mol"
                 else:
                     extraArrayName_ = "[C"+str(i)+"] (mol/cm3)"
-                    if i <= perirhizalModel.numDissolvedSoluteComp:
-                        extraArray_ /= (perirhizalModel.soilModel.getWaterContent() *cell_volumes) #cm3 water
-                    else: 
-                        extraArray_ /= cell_volumes #cm3
-
+                    # if i <= perirhizalModel.numDissolvedSoluteComp: #is dissolved
+                        # extraArray_ /= (perirhizalModel.soilModel.getWaterContent() *cell_volumes) #cm3 water
+                    # else: 
+                        # extraArray_ /= cell_volumes #cm3
 
                 vp.plot_roots_and_soil(perirhizalModel.ms.mappedSegments(),
                                        extraArrayName_ ,
-                                       perirhizalModel.get_concentrationOrContent(i , getConcentration), s, 
+                                       perirhizalModel.get_concentrationOrContent_sri(i , getConcentration), 
+                                       s, 
                                        periodic,
                                    soilTextureAndShape['min_b'],
                                    soilTextureAndShape['max_b'],
@@ -440,6 +452,8 @@ def doVTPplots(vtpindx, perirhizalModel, plantModel, s,
                                        extraArray = extraArray_, 
                         extraArrayName = extraArrayName_,
                     interactiveImage=False)  # VTK vizualisation
+              
+                                      
     if rank == 0:
         print('did VTP print in file',results_dir+"vtpvti/plantAt"+ str(vtpindx) )
         
