@@ -195,7 +195,7 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
         if not (self.cell2seg.get(-1) is None):
             aboveGround = self.cell2seg.get(-1)
         self.airSegs = np.array(list(set(np.concatenate((aboveGround,
-                                                    np.where(np.array(self.organTypes) > 3
+                                                    np.where(np.array(self.organTypes) != 2
                                                     )[0])))))
         self.airSegs.sort()  # to go from local segIdx to global segIdx easely
 
@@ -748,10 +748,10 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
         idSegs = set(self.cell2seg[cellId])  # Convert idSegs to a set
 
         # Perform intersection and convert to a sorted numpy array
-        idCyls = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx))))
+        idCyls = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx)), dtype = int))
 
         if getidCylsAll:
-            idCylsAll = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx_all))))  # Get the newest segments at the end
+            idCylsAll = np.sort(np.array(list(idSegs.intersection(self.cylSoilidx_all)), dtype = int))  # Get the newest segments at the end
             if doSum:
                 return len(idCylsAll), idCyls
             return idCylsAll, idCyls
@@ -1260,6 +1260,8 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
                     'mol_rhizo', mol_rhizo, 'self.maxdiff1d3dCNW_abs', self.maxdiff1d3dCNW_abs)
                     print('lens', len(idSegs), idCylsAll, len(idCyls))  # how many old and new cylinders?
                     raise Exception
+            elif res_CC < 0.:
+                res_CC = 0.  # 1d content slightly above 3d content: do not create negative content in new cylinders
         else:
             res_CC = 0
 
@@ -1296,7 +1298,7 @@ class RhizoMappedSegments(Perirhizal):  # pb.MappedPlant):
         verbose = False
         a_in = self.radii[gId]
         a_out = self.outer_radii[gId]
-        lId = int(np.where(self.eidx == gId)[0])
+        lId = int(np.where(self.eidx == gId)[0][0])
 
         if a_in < a_out:
             cyl = RichardsNoMPIWrapper(self.RichardsNCCylFoam())  # only works for RichardsCylFoam compiled without MPI
