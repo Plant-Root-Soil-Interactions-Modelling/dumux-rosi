@@ -224,6 +224,7 @@ public:
      * k = exp(-(|psi|/b)^c)
      */
     void setParameter(double b, double c) { }
+	bool useExtrusion;
 
 private:
     InputFileFunction kr_;

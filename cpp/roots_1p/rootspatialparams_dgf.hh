@@ -182,6 +182,7 @@ public:
     void updateParameters(const RootSystem& rs) {
         DUNE_THROW(Dune::InvalidStateException, "updateParameters is called for DGF");
     }
+    bool useExtrusion; // as in rootspatialparams_rb.hh, read by compositional/localresidual.hh (only when dimWorld == 1)
 
 private:
 

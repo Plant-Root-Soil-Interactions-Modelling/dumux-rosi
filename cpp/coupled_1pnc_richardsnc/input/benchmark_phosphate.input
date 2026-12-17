@@ -1,6 +1,6 @@
 [TimeLoop]
 TEnd = 1209600 # 14 days
-DtInitial =  360 
+DtInitial = 10 # [s], small: the uptake empties the root cell within seconds at the start (with 360 s the first step fails 3 times)
 MaxTimeStepSize = 36000
 # PeriodicCheckTimes = 864000 # 1 day
 
@@ -13,12 +13,15 @@ Km = 0.1 # [g/cm3]
 ActiveTransport = 1
 
 [Component]
-LiquidDiffusionCoefficient = 3.333e-9 # m2/s  D = D/theta ?
+LiquidDiffusionCoefficient = 4.5e-10 # m2/s, Comsol: theta*f*Dm = 0.3*0.3*1e-9 = 9e-11 effective; DuMux (Millington-Quirk): phi^(4/3)*S^(10/3)*D = 0.3^(4/3)*D
 MolarMass = 0.2 # ??? does this do anything
 BufferPower = 0
 
 [RootSystem.Collar]
 Transpiration = 1.0857e-06 # kg/day # maybe choose larger to see an effect ?
+
+[Soil.Layer]
+Number = 3 # clay, Qs = 0.3: theta = 0.3 at saturation, as in Comsol
 
 [Soil.IC]
 P = -0.1 # cm
@@ -28,3 +31,6 @@ C = 1.e-3 # * rho = 1 kg/m3
 Name = benchmark_phosphate2
 RootName = ../roots_1pnc/input/benchmark_phosphate.input
 SoilName = ../soil_richardsnc/input/benchmark_phosphate.input
+
+[Assembly]
+Multithreading = false # multithreaded assembly off for now

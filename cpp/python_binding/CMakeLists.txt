@@ -45,9 +45,17 @@ pybind11_add_module(rosi_richardsnc SHARED py_richardsnc.cc)
 target_link_dune_default_libraries(rosi_richardsnc)  
 target_link_libraries(rosi_richardsnc PUBLIC duneuggrid ${DUNE_LIBS}) 
 
+pybind11_add_module(rosi_richardsnc_mixed SHARED py_richardsnc_mixed.cc)
+target_link_dune_default_libraries(rosi_richardsnc_mixed)  
+target_link_libraries(rosi_richardsnc_mixed PUBLIC duneuggrid ${DUNE_LIBS}) 
+
 pybind11_add_module(rosi_richardsncMol SHARED py_richardsncMol.cc)
 target_link_dune_default_libraries(rosi_richardsncMol)  
 target_link_libraries(rosi_richardsncMol PUBLIC duneuggrid ${DUNE_LIBS}) 
+
+pybind11_add_module(rosi_richardsncMol_mixed SHARED py_richardsncMol_mixed.cc)
+target_link_dune_default_libraries(rosi_richardsncMol_mixed)  
+target_link_libraries(rosi_richardsncMol_mixed PUBLIC duneuggrid ${DUNE_LIBS}) 
 
 pybind11_add_module(rosi_richards10c SHARED py_richards10c.cc)
 target_link_dune_default_libraries(rosi_richards10c)  
@@ -61,9 +69,17 @@ pybind11_add_module(rosi_richardsnc_cyl SHARED py_richardsnc_cyl.cc)
 target_link_dune_default_libraries(rosi_richardsnc_cyl)  
 target_link_libraries(rosi_richardsnc_cyl PUBLIC ${DUNE_LIBS}) 
 
+pybind11_add_module(rosi_richardsnc_cyl_mixed SHARED py_richardsnc_cyl_mixed.cc)
+target_link_dune_default_libraries(rosi_richardsnc_cyl_mixed)  
+target_link_libraries(rosi_richardsnc_cyl_mixed PUBLIC ${DUNE_LIBS}) 
+
 pybind11_add_module(rosi_richardsnc_cylMol SHARED py_richardsnc_cylMol.cc)
 target_link_dune_default_libraries(rosi_richardsnc_cylMol)  
 target_link_libraries(rosi_richardsnc_cylMol PUBLIC ${DUNE_LIBS}) 
+
+pybind11_add_module(rosi_richardsnc_cylMol_mixed SHARED py_richardsnc_cylMol_mixed.cc)
+target_link_dune_default_libraries(rosi_richardsnc_cylMol_mixed)  
+target_link_libraries(rosi_richardsnc_cylMol_mixed PUBLIC ${DUNE_LIBS}) 
 
 pybind11_add_module(rosi_richards10c_cyl SHARED py_richards10c_cyl.cc)
 target_link_dune_default_libraries(rosi_richards10c_cyl)  

@@ -202,10 +202,14 @@ public:
                 d = kx * ((sol[i1][pressureIdx] - sol[i0][pressureIdx]) / length - rho_ * g_); // m^3 / s
                 d = 24.*3600*1.e6*d; // [m^3/s] -> [cm^3/day]
             }
-            if (name=="pXylem") {
-                auto i0 = vMapper.subIndex(e, 0, 1);
-                auto i1 = vMapper.subIndex(e, 1, 1);
-                d = 0.5 * (sol[i1][0] + sol[i0][0]);
+            if (name=="pXylem") { // segment xylem pressure head [cm]
+                if (isBox) { // unknowns at the nodes: 0.5*(node1 + node2)
+                    auto i0 = vMapper.subIndex(e, 0, 1);
+                    auto i1 = vMapper.subIndex(e, 1, 1);
+                    d = 0.5 * (sol[i1][pressureIdx] + sol[i0][pressureIdx]);
+                } else { // cell-centred: one unknown per segment
+                    d = sol[eIdx][pressureIdx];
+                }
                 d = 100. * (d - pRef_) / rho_ / g_;  // Pa -> cm
             }
             // pSoil is set in postTimeStep
@@ -311,7 +315,9 @@ public:
             }
 
             double actTrans = std::min(alpha*potentialTrans, criticalTranspiration);// actual transpiration rate [kg/s]
-            flux[conti0EqIdx] = actTrans/volVars.extrusionFactor(); // [kg/s] -> [kg/(s*m^2)];
+            // [kg/s] -> [kg/(s*m^2)]: divide by the same factor dumux-rosi's cclocalresidual.hh multiplies the Neumann flux with
+            // (extrusionFactorAtPos, = 1 for roots), not by volVars.extrusionFactor() (= pi a^2), otherwise flux/(pi a^2) is withdrawn
+            flux[conti0EqIdx] = actTrans/this->spatialParams().extrusionFactorAtPos(globalPos);
 
             double fraction = useMoles ? volVars.moleFraction(0, soluteIdx) : volVars.massFraction(0, soluteIdx);
             flux[transportEqIdx] = flux[conti0EqIdx] * fraction; // [kg_aba/(s*m^2)],  convective outflow BC

@@ -86,6 +86,7 @@ struct RichardsNCModelTraits
     static constexpr bool enableThermalDispersion() { return false; }
 
     static constexpr bool useMoles() { return useMol; }
+    static constexpr int numEqAnalytic() { return 2; } // equations with analytic derivatives (water and solute), see Detail::NumEqAnalytic
 };
 
 /*!

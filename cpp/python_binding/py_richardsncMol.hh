@@ -71,6 +71,12 @@ namespace Dumux { namespace Properties {
 // own type tags (RichardsNCMol*) so pybind11 types do not clash with rosi_richardsnc; nocoupling header only covers RichardsNCTT
 template<class TypeTag>
 struct CouplingManager<TypeTag, TTag::RichardsNCMolTT> { using type = DummyCouplingManager; };
+template<class TypeTag> // point source type with id(), quadratureWeight(), integrationElement(), used by Richards1P2CProblem::pointSource
+struct PointSource<TypeTag, TTag::RichardsNCMolTT> {
+    using NumEqVector = Dumux::NumEqVector<GetPropType<TypeTag, Properties::PrimaryVariables>>;
+    using GlobalPosition = typename GetPropType<TypeTag, Properties::GridGeometry>::GridView::template Codim<0>::Geometry::GlobalCoordinate;
+    using type = IntegrationPointSource<GlobalPosition, NumEqVector>;
+};
 } }
 
 /*
@@ -78,10 +84,10 @@ struct CouplingManager<TypeTag, TTag::RichardsNCMolTT> { using type = DummyCoupl
  */
 using RNCSPTT = Dumux::Properties::TTag::RichardsNCMolSPCC; // CC!
 using GridGeometryRSPTT = typename Dumux::GetPropType<RNCSPTT, Dumux::Properties::GridGeometry>;
-using RichardsNCSPAssembler = Dumux::FVAssembler<RNCSPTT, Dumux::DiffMethod::analytic>;
+using RichardsNCSPAssemblerAna = Dumux::FVAssembler<RNCSPTT, Dumux::DiffMethod::analytic>;
 using RichardsNCSPAssemblerNum = Dumux::FVAssembler<RNCSPTT, Dumux::DiffMethod::numeric>;
 using RichardsNCSPLinearSolver = Dumux::AMGBiCGSTABIstlSolver<Dumux::LinearSolverTraits<GridGeometryRSPTT>,// 
-	Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCSPAssembler>>;
+	Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCSPAssemblerAna>>;
 using RichardsNCSPLinearSolverNum = Dumux::AMGBiCGSTABIstlSolver<Dumux::LinearSolverTraits<GridGeometryRSPTT>,
 	 Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCSPAssemblerNum>>;
 using RichardsNCSPProblem = Dumux::Richards1P2CProblem<RNCSPTT>;
@@ -95,8 +101,8 @@ using RichardsUGProblem = Dumux::Richards1P2CProblem<RUGTT>;
 
 
 PYBIND11_MODULE(rosi_richardsncMol, m) {
-    init_solverbase<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSPMolAna");
-    init_richards<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "RichardsNCSPMolAna");
+    init_solverbase<RichardsNCSPProblem, RichardsNCSPAssemblerAna, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSPMolAna");
+    init_richards<RichardsNCSPProblem, RichardsNCSPAssemblerAna, RichardsNCSPLinearSolver>(m, "RichardsNCSPMolAna");
 	
 	init_solverbase<RichardsNCSPProblem, RichardsNCSPAssemblerNum, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSPMol");
     init_richards<RichardsNCSPProblem, RichardsNCSPAssemblerNum, RichardsNCSPLinearSolver>(m, "RichardsNCSPMol");

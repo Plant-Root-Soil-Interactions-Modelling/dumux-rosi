@@ -31,3 +31,6 @@ Ks = 10.7 # cm/day
 
 [Control]
 cD = 0 # 0 -> interaction between pressure and chemical regulation
+
+[Assembly]
+Multithreading = false # multithreaded assembly off for now

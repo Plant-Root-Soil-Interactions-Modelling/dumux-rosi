@@ -190,6 +190,7 @@ int main(int argc, char** argv) try
     using VelocityOutput = GetPropType<TypeTag, Properties::VelocityOutput>;
     vtkWriter.addVelocityOutput(std::make_shared<VelocityOutput>(*gridVariables));
     problem->userData("pSoil", x);
+    problem->userData("pXylem", x);
     problem->userData("radius", x);
     problem->userData("order", x);
     problem->userData("id", x);
@@ -198,6 +199,7 @@ int main(int argc, char** argv) try
     problem->userData("kr", x);
     problem->userData("kx", x);
     vtkWriter.addField(problem->p(), "p [cm]"); // cm pressure head
+    vtkWriter.addField(problem->pXylem(), "pXylem [cm]"); // cm pressure head
     vtkWriter.addField(problem->radius(), "radius [m]"); // not in cm, because of tube plot
     vtkWriter.addField(problem->order(), "order [1]");
     vtkWriter.addField(problem->id(), "id [1]");
@@ -244,15 +246,14 @@ int main(int argc, char** argv) try
             if (simtype==Properties::rootbox) {
                 if (grow) {
 
-                    // std::cout << "time " << growth->simTime()/24/3600 << " < " << (t+initialTime)/24/3600 << "\n";
-					double dt_growth = t - growth->simTime() ;
+                    std::cout << "\ntime " << growth->simTime()/24/3600 << " < " << (t/24/3600+initialTime) << "?\n";
+                    double dt_growth = t + initialTime*24*3600 - growth->simTime() ;
 					if(dt_growth > 0.)
 					{
 
                         std::cout << "\n grow ..."<< std::flush;
                         gridGrowth->grow(dt_growth);
                         problem->spatialParams().updateParameters(*growth);
-                        problem->applyInitialSolution(x); // reset todo (? does this make sense)?
                         std::cout << "grew \n"<< std::flush;
 
                         gridVariables->updateAfterGridAdaption(x); // update the secondary variables
@@ -281,6 +282,7 @@ int main(int argc, char** argv) try
                     problem->userData("initialPressure", x);
                 }
                 problem->userData("pSoil", x);
+                problem->userData("pXylem", x);
                 problem->userData("axialFlux", x);
                 problem->userData("radialFlux", x);
                 problem->userData("age", x); // age changes with time
@@ -305,6 +307,7 @@ int main(int argc, char** argv) try
 
         // write outputs
         problem->userData("pSoil", x);
+        problem->userData("pXylem", x);
         problem->userData("axialFlux", x);
         problem->userData("radialFlux", x);
         problem->userData("age", x); // prepare fields

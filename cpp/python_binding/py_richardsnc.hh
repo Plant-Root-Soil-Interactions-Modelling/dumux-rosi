@@ -71,10 +71,10 @@ struct UseMoles<TypeTag, TTag::RichardsNCTT> { static constexpr bool value = fal
  */
 using RNCSPTT = Dumux::Properties::TTag::RichardsNCSPCC; // CC!
 using GridGeometryRSPTT = typename Dumux::GetPropType<RNCSPTT, Dumux::Properties::GridGeometry>;
-using RichardsNCSPAssembler = Dumux::FVAssembler<RNCSPTT, Dumux::DiffMethod::analytic>;
+using RichardsNCSPAssemblerAna = Dumux::FVAssembler<RNCSPTT, Dumux::DiffMethod::analytic>;
 using RichardsNCSPAssemblerNum = Dumux::FVAssembler<RNCSPTT, Dumux::DiffMethod::numeric>;
 using RichardsNCSPLinearSolver = Dumux::AMGBiCGSTABIstlSolver<Dumux::LinearSolverTraits<GridGeometryRSPTT>,// 
-	Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCSPAssembler>>;
+	Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCSPAssemblerAna>>;
 using RichardsNCSPLinearSolverNum = Dumux::AMGBiCGSTABIstlSolver<Dumux::LinearSolverTraits<GridGeometryRSPTT>,
 	 Dumux::LinearAlgebraTraitsFromAssembler<RichardsNCSPAssemblerNum>>;
 using RichardsNCSPProblem = Dumux::Richards1P2CProblem<RNCSPTT>;
@@ -88,8 +88,8 @@ using RichardsUGProblem = Dumux::Richards1P2CProblem<RUGTT>;
 
 
 PYBIND11_MODULE(rosi_richardsnc, m) {
-    init_solverbase<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSPAna");
-    init_richards<RichardsNCSPProblem, RichardsNCSPAssembler, RichardsNCSPLinearSolver>(m, "RichardsNCSPAna");
+    init_solverbase<RichardsNCSPProblem, RichardsNCSPAssemblerAna, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSPAna");
+    init_richards<RichardsNCSPProblem, RichardsNCSPAssemblerAna, RichardsNCSPLinearSolver>(m, "RichardsNCSPAna");
 	
 	init_solverbase<RichardsNCSPProblem, RichardsNCSPAssemblerNum, RichardsNCSPLinearSolver>(m, "BaseRichardsNCSP");
     init_richards<RichardsNCSPProblem, RichardsNCSPAssemblerNum, RichardsNCSPLinearSolver>(m, "RichardsNCSP");

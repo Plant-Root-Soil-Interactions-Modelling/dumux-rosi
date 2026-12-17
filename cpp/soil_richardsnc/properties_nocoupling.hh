@@ -19,6 +19,24 @@ namespace Properties {
     // using NumEqVector = Dumux::NumEqVector<PrimaryVariables>;
     // using type = IntegrationPointSource<Dune::FieldVector<double, 3>, NumEqVector>;
 // };
+// type tags this header is used for: RichardsNCTT (python bindings), Richards2CTT (richards1p2c.cc, richards1p2c_cyl.cc)
+// only declared here, so the header works whichever of them the including file defines
+namespace TTag {
+struct RichardsNCTT;
+struct Richards2CTT;
+}
+// needed since Richards1P2CProblem::pointSource uses source.id(), quadratureWeight(), integrationElement() (coupling to roots)
+template<class TypeTag>
+struct NoCouplingPointSource {
+    using PrimaryVariables = GetPropType<TypeTag, Properties::PrimaryVariables>;
+    using NumEqVector = Dumux::NumEqVector<PrimaryVariables>;
+    using GlobalPosition = typename GetPropType<TypeTag, Properties::GridGeometry>::GridView::template Codim<0>::Geometry::GlobalCoordinate;
+    using type = IntegrationPointSource<GlobalPosition, NumEqVector>;
+};
+template<class TypeTag>
+struct PointSource<TypeTag, TTag::RichardsNCTT> { using type = typename NoCouplingPointSource<TypeTag>::type; };
+template<class TypeTag>
+struct PointSource<TypeTag, TTag::Richards2CTT> { using type = typename NoCouplingPointSource<TypeTag>::type; };
 /// Dummy types
 class DummyPointSourceData {
 public:
@@ -45,6 +63,10 @@ public:
 // For a dummy manager
 template<class TypeTag>
 struct CouplingManager<TypeTag, TTag::RichardsNCTT> {
+    using type = DummyCouplingManager;
+};
+template<class TypeTag>
+struct CouplingManager<TypeTag, TTag::Richards2CTT> {
     using type = DummyCouplingManager;
 };
 

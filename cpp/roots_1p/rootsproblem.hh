@@ -146,11 +146,14 @@ public:
         d = kx * ((sol[i1] - sol[i0]) / length - rho_ * g_); // m^3 / s
         d = 24. * 3600 * 1.e6 * d;                           // [m^3/s] -> [cm^3/day]
       }
-      if (name == "pXylem") { // this is the segment xylem pressure as
-                              // 0.5*(node1 + node2)
-        auto i0 = vMapper.subIndex(e, 0, 1);
-        auto i1 = vMapper.subIndex(e, 1, 1);
-        d = 0.5 * (sol[i1][0] + sol[i0][0]);
+      if (name == "pXylem") { // segment xylem pressure head [cm]
+        if (isBox) { // unknowns at the nodes: 0.5*(node1 + node2)
+          auto i0 = vMapper.subIndex(e, 0, 1);
+          auto i1 = vMapper.subIndex(e, 1, 1);
+          d = 0.5 * (sol[i1][0] + sol[i0][0]);
+        } else { // cell-centred: one unknown per segment
+          d = sol[eIdx][0];
+        }
         d = 100. * (d - pRef_) / rho_ / g_; // Pa -> cm
       }
       // pSoil is set in postTimeStep
@@ -240,7 +243,9 @@ public:
       auto dist = (globalPos - fvGeometry.scv(scvf.insideScvIdx()).center()).two_norm();
       double criticalTranspiration = volVars.density(0) * kx * (p - criticalCollarPressure_) / dist; // [kg/s]
       double actTrans = std::min(collar_.f(time_), criticalTranspiration);
-      actTrans /= volVars.extrusionFactor(); // [kg/s] -> [kg/(s*m^2)]
+      // [kg/s] -> [kg/(s*m^2)]: divide by the same factor dumux-rosi's cclocalresidual.hh multiplies the Neumann flux with
+      // (extrusionFactorAtPos, = 1 for roots), not by volVars.extrusionFactor() (= pi a^2), otherwise transpiration/(pi a^2) is withdrawn
+      actTrans /= this->spatialParams().extrusionFactorAtPos(globalPos);
       if (verbose > 1) {
 		std::cout << "neumann:  act: " << actTrans << " col: " << collar_.f(time_) << " crit; " << criticalTranspiration << " kx: " << kx <<" " << p << " " << criticalCollarPressure_ << std::endl;
       }
