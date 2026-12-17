@@ -127,9 +127,12 @@ public:
         critPCollarDirichlet_ = toPa_(getParam<double>("Control.CritCollarP", -1.5e4));  // cm -> Pa
 
         // Uptake params
-        vMax_ =  getParam<Scalar>("RootSystem.Uptake.Vmax", 6.2e-11/(10.*24.*3600.))*10*24*3600; // Michaelis Menten Parameter [g/cm2/day] -> [kg m-2 s-1]
+        vMax_ =  getParam<Scalar>("RootSystem.Uptake.Vmax", 6.2e-11/(10./24./3600.))/24./3600.*10.; // Michaelis Menten Parameter [g/cm2/day] -> [kg m-2 s-1] (same as Richards1P2CProblem)
         km_ = getParam<Scalar>("RootSystem.Uptake.Km", 3.1e-9/1000.)*1000.;  // Michaelis Menten Parameter  [g/cm3] - > [kg m-3]
         sigma_ = getParam<Scalar>("RootSystem.Uptake.ActiveTransport", 0.); // 1 for active transport, 0 for passive
+        // passive uptake A*(P*(Cs-Cr) + epsilon*Jw*C): membrane permeability P and advection factor epsilon (defaults 0: no passive uptake)
+        permeability_ = getParam<Scalar>("RootSystem.Uptake.Permeability", 0.)/100./24./3600.; // [cm/day] -> [m/s]
+        advectionFactor_ = getParam<Scalar>("RootSystem.Uptake.AdvectionFactor", 0.); // epsilon [1]
 
         std::cout << "***********************************************\n";
         std::cout << "leafVolume "<< leafVolume_.f(0.) << ", grow " << grow_ << "\n";
@@ -196,12 +199,17 @@ public:
                 d = kx * ((sol[i1][pressureIdx] - sol[i0][pressureIdx]) / length - rho_ * g_); // m^3 / s
                 d = 24.*3600*1.e6*d; // [m^3/s] -> [cm^3/day]
             }
-            if (name=="pSoil") {
-                auto i0 = vMapper.subIndex(e, 0, 1);
-                auto i1 = vMapper.subIndex(e, 1, 1);
-                d = 0.5 * (sol[i1][0] + sol[i0][0]);
-                d = 100. * (d - pRef_) / rho_ / g_;  // Pa -> cm
+            if (name=="pXylem") { // segment xylem pressure head [cm]
+                if (isBox) { // unknowns at the nodes: 0.5*(node1 + node2)
+                    auto i0 = vMapper.subIndex(e, 0, 1);
+                    auto i1 = vMapper.subIndex(e, 1, 1);
+                    d = 0.5 * (sol[i1][pressureIdx] + sol[i0][pressureIdx]);
+                } else { // cell-centred: one unknown per segment
+                    d = sol[eIdx][pressureIdx];
+                }
+                d = 100. * (d - pRef_) / rho_ / g_; // Pa -> cm
             }
+            // pSoil is set in postTimeStep
             userData_[name][eIdx] = d;
         }
     }
@@ -217,6 +225,7 @@ public:
     std::vector<Scalar>& initialPressure() { return userData_["initialPressure"]; }
     std::vector<Scalar>& id() { return userData_["id"]; }
     std::vector<Scalar>& p() { return userData_["pSoil"]; }
+    std::vector<Scalar>& pXylem() { return userData_["pXylem"]; }
 
     //! calculates transpiration, as the sum of radial fluxes [cm^3/day]
     Scalar transpiration(const SolutionVector& sol) {
@@ -298,16 +307,19 @@ public:
             double p = volVars.pressure(); // pressure at the root collar
             double kx = this->spatialParams().kx(eIdx);
             auto dist = (globalPos - fvGeometry.scv(scvf.insideScvIdx()).center()).two_norm();
+            // [kg/s] -> [kg/(s*m^2)]: divide by the same factor dumux-rosi's cclocalresidual.hh multiplies the Neumann flux with
+            // (extrusionFactorAtPos, = 1 for roots), not by volVars.extrusionFactor() (= pi a^2), otherwise flux/(pi a^2) is withdrawn
+            const double extrusion = this->spatialParams().extrusionFactorAtPos(globalPos);
             double fraction = useMoles ? volVars.moleFraction(0, soluteIdx) : volVars.massFraction(0, soluteIdx);
             if (bcType_ == bcDirichlet) {
                 double actTrans = volVars.density(0) * kx * (p - (collar_.f(time_) + pRef_)) / dist;
-                flux[conti0EqIdx] = actTrans/volVars.extrusionFactor();
-                flux[transportEqIdx] = std::max(actTrans, 0.) / volVars.extrusionFactor() * fraction;
+                flux[conti0EqIdx] = actTrans/extrusion;
+                flux[transportEqIdx] = std::max(actTrans, 0.) / extrusion * fraction;
             } else {
                 double criticalTranspiration = volVars.density(0) * kx * (p - critPCollarDirichlet_) / dist; // [kg/s]
                 double potentialTrans = collar_.f(time_); // [kg/s]
                 double actTrans = std::min(potentialTrans, criticalTranspiration);// actual transpiration rate [kg/s]
-                flux[conti0EqIdx] = actTrans/volVars.extrusionFactor(); // [kg/s] -> [kg/(s*m^2)];
+                flux[conti0EqIdx] = actTrans/extrusion; // [kg/s] -> [kg/(s*m^2)];
                 flux[transportEqIdx] = flux[conti0EqIdx] * fraction; // convective outflow BC
             }
 
@@ -402,23 +414,23 @@ public:
             Scalar kr = this->spatialParams().kr(eIdx); //  [m^2 s/kg]
             Scalar rootRadius = this->spatialParams().radius(eIdx); // [m]
             double density = 1000.; // [kg /m^3]
-            sourceValue[conti0EqIdx] = 2* M_PI *rootRadius * kr *(soilP - tipP)*density; // [kg/m/s] TODO check signs, must equal the richardsnc::pointSource
-            sourceValue[conti0EqIdx] *= source.quadratureWeight()*source.integrationElement(); // [kg /s]
+            // water and solute exchange, positive = into the root;
+            // must be the exact negative of the soil side (Richards1P2CProblem::pointSource in soil_richardsnc/richards1p2cproblem.hh)
+            const Scalar water = 2 * M_PI * rootRadius * kr * (soilP - tipP) * density; // [kg/m/s]
+            sourceValue[conti0EqIdx] = water * source.quadratureWeight()*source.integrationElement(); // [kg /s]
 
-            Scalar tipC = couplingManager_ ->lowDimPriVars(source.id())[soluteIdx]; // units [1], fraction
-            Scalar soilC = couplingManager_ ->bulkPriVars(source.id())[soluteIdx]; // units [1], fraction
-
-            Scalar passiveUptake;
-            if (sourceValue[conti0EqIdx]>0) {      // flow from root to soil TODO check signs, must equal the richardsnc::pointSource
-                passiveUptake = 2 * M_PI * rootRadius * kr * (tipP - soilP) * density * tipC;
-            } else {
-                passiveUptake = 2 * M_PI * rootRadius * kr * (tipP - soilP) * density * soilC;
-            }
-            // Active uptake based on Michaelis Menten
-            Scalar activeUptake = -2 * M_PI * rootRadius * vMax_ * soilC * density/(km_ + soilC * density);
-
-            // choose active or passive
-            sourceValue[transportEqIdx] = 0.; // (sigma_*activeUptake + (1.-sigma_)*passiveUptake) *source.quadratureWeight()*source.integrationElement();
+            const Scalar tipC = couplingManager_ ->lowDimPriVars(source.id())[soluteIdx]; // units [1], fraction
+            const Scalar soilC = couplingManager_ ->bulkPriVars(source.id())[soluteIdx]; // units [1], fraction
+            // passive: A*(P*(Cs-Cr) + epsilon*Jw*C), per unit root length (A = 2 pi a, Jw*A*rho = water, C = rho*X):
+            // diffusion through the root membrane, plus the fraction epsilon of the solute the water carries,
+            // at the concentration of the side the water comes from
+            const Scalar passiveUptake = 2 * M_PI * rootRadius * permeability_ * density * (soilC - tipC)
+                + advectionFactor_ * water * (water > 0 ? soilC : tipC); // [kg/m/s]
+            // active: Michaelis Menten
+            const Scalar c = std::max(soilC, 0.) * density; // [kg/m3]
+            const Scalar activeUptake = 2 * M_PI * rootRadius * vMax_ * c / (km_ + c); // [kg/m/s]
+            // choose active (sigma = 1) or passive (sigma = 0)
+            sourceValue[transportEqIdx] = (sigma_*activeUptake + (1.-sigma_)*passiveUptake) * source.quadratureWeight()*source.integrationElement(); // [kg /s]
 
             source = sourceValue;
 
@@ -505,11 +517,45 @@ public:
                         " fraction " << 1.e6*fraction << " }\n\n";
                 }
             }
+
+            if (couplingManager_ != nullptr) { // soil pressure head at the root segments [cm]
+                const auto& gridView = this->gridGeometry().gridView();
+                if (userData_.count("pSoil")) {
+                    userData_["pSoil"].resize(gridView.size(0));
+                } else {
+                    userData_["pSoil"] = std::vector<Scalar>(gridView.size(0));
+                }
+                for (const auto& scv : scvs(fvGeometry)) {
+                    scvSoilMatricPotential_(e, fvGeometry, elemVolVars, scv);
+                }
+            }
         }
 
         mL_ += mLRate_*dt_; // integrate rate with old time step, we might need additional decay rate
         mRootRate_ = source[transportEqIdx]; // kg/s
         mRoot_ +=  mRootRate_*dt_; //kg
+    }
+
+    /*!
+     * much copy paste from FVProblem::scvPointSources
+     * stores the matric potential of the soil cell in userData_
+     */
+    void scvSoilMatricPotential_(const Element& element, const FVElementGeometry& fvGeometry, const ElementVolumeVariables& elemVolVars,
+                                 const SubControlVolume& scv) {
+        auto scvIdx = scv.indexInElement();
+        auto key = std::make_pair(this->gridGeometry().elementMapper().index(element), scvIdx);
+        if (this->pointSourceMap().count(key)) {
+            for (const PointSource& ps : this->pointSourceMap().at(key)) {
+                auto pointSource = ps; // we make a copy of the local point source here
+                pointSource.update(this->asImp_(), element, fvGeometry, elemVolVars, scv);
+                const auto eIdx = couplingManager_->pointSourceData(pointSource.id()).lowDimElementIdx();
+                Scalar age = this->spatialParams().age(eIdx);
+                if (age > 0) {
+                    Scalar pressure3D = couplingManager_->bulkPriVars(pointSource.id())[pressureIdx];
+                    userData_["pSoil"].at(eIdx) = 100. * (pressure3D - pRef_) / rho_ / g_; // Pa -> cm
+                }
+            }
+        }
     }
 
     /*!
@@ -595,7 +641,9 @@ protected:
 
     Scalar vMax_; // Michaelis Menten Parameter [kg m-2 s-1]
     Scalar km_; // Michaelis Menten Parameter  [kg m-3]
-    Scalar sigma_; // 1 for passive transport, 0 for active transport
+    Scalar sigma_; // 1 for active transport, 0 for passive
+    Scalar permeability_; // root membrane permeability for the solute [m/s]
+    Scalar advectionFactor_; // fraction of the solute carried by the water that crosses the root membrane [1]
 
 };
 

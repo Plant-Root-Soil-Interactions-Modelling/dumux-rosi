@@ -1,0 +1,58 @@
+# Coupled root-soil test with water and solute uptake (python/coupled_uptake.py runs it)
+# growing Anagallis root system (7 days old at the start) in a soil box of 20 x 20 x 30 cm, no-flux soil boundaries,
+# so: soil water loss = collar outflow, soil solute loss = solute taken up by the roots
+# solute uptake into the root, per segment: A*(P*(Cs-Cr) + epsilon*Jw*Cs)
+
+[Problem]
+Name = uptake
+RootName = ../roots_1p/input/small_rb.input # root defaults (overwritten below)
+SoilName = ../soil_richardsnc/input/small_3d.input # soil van Genuchten parameters (grid overwritten below)
+
+[TimeLoop]
+TEnd = 90000 # [s], a bit after the last check time: the transpiration file gets its row for the last check time at the start of the next step
+DtInitial = 360 # [s]
+CheckTimes = 21600 43200 64800 86400 # every 6 h [s]
+MaxTimeStepSize = 3600 # [s]
+
+[RootSystem]
+Seed = 1 # same root system in every run
+
+[RootSystem.Grid]
+File = ../../../../CPlantBox/modelparameter/structural/rootsystem/Anagallis_femina_Leitner_2010.xml # as in roots_1p/input/rb_rootsystem.input
+InitialT = 7 # days (about 240 roots, 174 cm root length), grows to 8 days during the simulation
+Grow = True
+
+[RootSystem.Conductivity] # as in roots_1p/input/rb_rootsystem.input
+Kr = 1.728 # radial conductivity [cm/hPa/day]
+Kx = 432 # axial conductivity [cm^4/hPa/day]
+ShootKx = 1.e5 # artificial shoot segment: high, so not limiting [cm^4/hPa/day]
+ShootKr = 0 # artificial shoot segment: no radial exchange with the soil [cm/hPa/day]
+
+[RootSystem.Collar]
+Transpiration = 0.1 # [kg/day], 100 cm3/day = 0.25 cm/day over the 20 x 20 cm box
+
+[RootSystem.Uptake]
+ActiveTransport = 0 # 0 passive: A*(P*(Cs-Cr) + epsilon*Jw*Cs), 1 active (Michaelis Menten, Vmax and Km)
+Permeability = 0.1 # P, root membrane permeability for the solute [cm/day]
+AdvectionFactor = 0.5 # epsilon, fraction of the solute carried by the water that enters the root [1]
+Vmax = 1.e-4 # [g cm-2 day-1], for active uptake
+Km = 3.1e-9 # [g cm-3], for active uptake
+
+[Soil.Grid] # the root system is confined to this box
+LowerLeft = -0.1 -0.1 -0.3
+UpperRight = 0.1 0.1 0.
+Cells = 20 20 30 # 1 cm
+
+[Soil.IC]
+P = -100 # [cm]
+C = 0. 0. 1.e-3 1.e-3 # solute mass fraction [1]: only in the top 10 cm
+CZ = -0.3 -0.1001 -0.0999 0. # depth [m] of the values above (linear in between); cell centres are at -9.5 and -10.5 cm
+
+[Component]
+LiquidDiffusionCoefficient = 1.e-9 # soil [m2 s-1]
+liquidDiffCoeff = 1.e-9 # roots [m2 s-1]
+MolarMass = 0.2 # [kg mol-1]
+BufferPower = 0
+
+[Assembly]
+Multithreading = false # multithreaded assembly off for now

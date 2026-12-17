@@ -20,7 +20,7 @@
 #include <dumux/multidomain/traits.hh>
 #include <dumux/multidomain/embedded/couplingmanager1d3d.hh>
 
-#include <RootSystem.h>
+#include "../soil_richards/spatialparams.hh"
 
 namespace Dumux {
 namespace Properties {

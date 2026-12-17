@@ -158,6 +158,7 @@ int main(int argc, char** argv) try
     std::shared_ptr<Grid> rootGrid;
     GridManager<Grid> rootGridManager; // only for dgf
     std::shared_ptr<CPlantBox::Plant> rootSystem; // only for rootbox
+    std::shared_ptr<CPlantBox::SDF_PlantBox> soilBox; // only for rootbox: confining geometry = soil domain [cm]
     GrowthModule::GrowthInterface<GlobalPosition>* growth = nullptr; // in case of RootBox (or in future PlantBox)
 	double initialTime = getParam<double>("RootSystem.Grid.InitialT", 1.); // days
 	int seed = getParam<int>("RootSystem.Seed", -1); 
@@ -173,8 +174,12 @@ int main(int argc, char** argv) try
         // make sure we don't grow above the soil, but allow to grow in x and y because we will do the periodic mapping TODO
         // rootSystem->setGeometry(new CPlantBox::SDF_HalfPlane(CPlantBox::Vector3d(0.,0.,0.5), CPlantBox::Vector3d(0.,0.,1.))); // care, collar needs to be top, make sure plant seed is located below -1 cm
         const auto size = soilGridGeometry->bBoxMax() - soilGridGeometry->bBoxMin();
-        rootSystem->setGeometry(std::make_shared<CPlantBox::SDF_PlantBox>(size[0]*100, size[1]*100, size[2]*100));
-        rootSystem->initialize(seed);
+        soilBox = std::make_shared<CPlantBox::SDF_PlantBox>(size[0]*100, size[1]*100, size[2]*100);
+        rootSystem->setGeometry(soilBox);
+        if (seed >= 0) {
+            rootSystem->setSeed(seed); // fixed random seed -> same plant in each run (initialize() takes a verbose flag, not a seed)
+        }
+        rootSystem->initialize();
 		rootSystem->simulate(initialTime, true);//need to have the plant grow befor creating the grid
         double shootZ = getParam<double>("RootSystem.Grid.ShootZ", 0.); // root system initial time
         rootGrid = GrowthModule::RootSystemGridFactory::makeGrid(*rootSystem, shootZ, true); // in dumux/growth/rootsystemgridfactory.hh
@@ -183,6 +188,28 @@ int main(int argc, char** argv) try
         //    rootSystem->setSoil(&soilLookup);
         growth = new GrowthModule::CPlantBoxAdapter<GlobalPosition>(rootSystem);
     }
+
+    // checks that all root nodes are inside the soil domain (CPlantBox confines the roots only softly)
+    auto checkConfinement = [&](double t) {
+        if (!soilBox) { return; } // dgf grid, no confining geometry
+        const auto nodes = rootSystem->getNodes(); // [cm]
+        int c = 0;
+        double maxDist = 0.; // [cm]
+        for (const auto& n : nodes) {
+            double d = soilBox->getDist(n); // < 0 inside, > 0 outside [cm]
+            if (d > 0.) {
+                c++;
+                maxDist = std::max(maxDist, d);
+            }
+        }
+        std::cout << "checkConfinement() at t = " << t/86400. << " d: " << c << " of " << nodes.size()
+                  << " root nodes outside the soil domain\n" << std::flush;
+        if (c > 0) {
+            DUNE_THROW(Dune::InvalidStateException, "checkConfinement(): " << c << " of " << nodes.size()
+                       << " root nodes are outside the soil domain, furthest " << maxDist << " cm outside (t = " << t/86400. << " d)");
+        }
+    };
+    checkConfinement(0.); // initial root system
 
     // root grid geometry
     const auto& rootGridView = rootGrid->leafGridView();
@@ -389,8 +416,8 @@ int main(int argc, char** argv) try
                         std::cout << "grow "<<dt_growth<<" "<<t <<" "<< growth->simTime() <<"\n"<< std::flush;
 
                         gridGrowth->grow(dt_growth);
+                        checkConfinement(t);
                         rootProblem->spatialParams().updateParameters(*growth);
-                        rootProblem->applyInitialSolution(sol[rootDomainIdx]);
                         rootGridVariables->updateAfterGridAdaption(sol[rootDomainIdx]); // update the secondary variables
 
                         couplingManager->updateAfterGridAdaption(soilGridGeometry, rootGridGeometry);
@@ -440,7 +467,7 @@ int main(int argc, char** argv) try
                     rootProblem->userData("id", sol[rootDomainIdx]);
                     rootProblem->userData("initialPressure", sol[rootDomainIdx]);
                 }
-                rootProblem->userData("p", sol[rootDomainIdx]);
+                rootProblem->userData("pXylem", sol[rootDomainIdx]); // xylem pressure head [cm] for "p xylem [cm]"
                 rootProblem->userData("axialFlux", sol[rootDomainIdx]);
                 rootProblem->userData("radialFlux", sol[rootDomainIdx]);
                 rootProblem->userData("age", sol[rootDomainIdx]); // age changes with time
@@ -468,7 +495,7 @@ int main(int argc, char** argv) try
         nonLinearSolver.solve(sol); // solve the non-linear system
 
         // write outputs
-        rootProblem->userData("p", sol[rootDomainIdx]);
+        rootProblem->userData("pXylem", sol[rootDomainIdx]); // xylem pressure head [cm] for "p xylem [cm]"
         rootProblem->userData("axialFlux", sol[rootDomainIdx]);
         rootProblem->userData("radialFlux", sol[rootDomainIdx]);
         rootProblem->userData("age", sol[rootDomainIdx]); // prepare fields

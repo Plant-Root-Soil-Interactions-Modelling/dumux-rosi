@@ -27,9 +27,25 @@
 #define DUMUX_COMPOSITIONAL_LOCAL_RESIDUAL_HH
 
 #include <vector>
+#include <type_traits>
 #include <dumux/common/properties.hh>
+#include <dumux/assembly/numeqanalytic.hh>
+#include <dumux/discretization/cellcentered/tpfa/computetransmissibility.hh>
+#include <dumux/material/fluidmatrixinteractions/diffusivitymillingtonquirk.hh>
 
 namespace Dumux {
+
+namespace Detail {
+//! true if the problem implements bufferPowerDerivative(scv, volVars, compIdx) (derivative of the buffer power w.r.t. the mass fraction)
+template<class Problem, class SubControlVolume, class VolumeVariables, class = void>
+struct HasBufferPowerDerivative : std::false_type {};
+
+template<class Problem, class SubControlVolume, class VolumeVariables>
+struct HasBufferPowerDerivative<Problem, SubControlVolume, VolumeVariables,
+    std::void_t<decltype(std::declval<const Problem&>().bufferPowerDerivative(std::declval<const SubControlVolume&>(),
+                                                                               std::declval<const VolumeVariables&>(), 0))>>
+: std::true_type {};
+} // end namespace Detail
 
 /*!
  * \ingroup PorousmediumflowModels
@@ -65,12 +81,29 @@ class CompositionalLocalResidual: public GetPropType<TypeTag, Properties::BaseLo
     static constexpr int numComponents = ModelTraits::numFluidComponents();
     static constexpr bool useMoles = ModelTraits::useMoles();
 	static constexpr int dimWorld = GridView::dimensionworld;
+    static constexpr int dim = GridView::dimension;
 
     enum { conti0EqIdx = Indices::conti0EqIdx };
 
     //! The index of the component balance equation that gets replaced with the total mass balance
     static constexpr int replaceCompEqIdx = ModelTraits::replaceCompEqIdx();
     static constexpr bool useTotalMoleOrMassBalance = replaceCompEqIdx < numComponents;
+
+    //! number of equations with analytic derivatives (ModelTraits::numEqAnalytic(), otherwise 1 = water only)
+    static constexpr int numEqAnalytic = Detail::NumEqAnalytic<ModelTraits>::value;
+    //! analytic solute derivatives: richardsnc with water (total balance, equation 0) and one solute
+    static constexpr int soluteCompIdx = 1; // component index of the solute
+    static constexpr int soluteEqIdx = conti0EqIdx + soluteCompIdx; // solute balance equation
+    static constexpr int soluteIdx = 1; // primary variable: mass or mole fraction of the solute
+    static_assert(numEqAnalytic == 1 || (numEqAnalytic == 2 && numComponents == 2 && replaceCompEqIdx == conti0EqIdx),
+                  "analytic solute derivatives are only implemented for one solute, with the total balance as equation 0");
+
+    using EffectiveDiffusivityModel = GetPropType<TypeTag, Properties::EffectiveDiffusivityModel>;
+    static constexpr bool isMillingtonQuirk = std::is_same_v<EffectiveDiffusivityModel, DiffusivityMillingtonQuirk<Scalar>>;
+
+    //! mass or mole fraction (= primary variable of the solute)
+    static Scalar massOrMoleFraction_(const VolumeVariables& volVars, const int compIdx)
+    { return useMoles ? volVars.moleFraction(0, compIdx) : volVars.massFraction(0, compIdx); }
 	struct InvalidElemSol
     {
         template<class Index>
@@ -269,6 +302,34 @@ public:
         // d(Sw*rho*phi*V/dt)/dpw = rho*phi*V/dt*dsw/dpw = rho*phi*V/dt*dsw/dpc*dpc/dpw = -rho*phi*V/dt*dsw/dpc
         const auto fluidMatrixInteraction = problem.spatialParams().fluidMatrixInteraction(element, scv, InvalidElemSol{});
         partialDerivatives[conti0EqIdx][0] += -rho*poreVolume/this->timeLoop().timeStepSize()*fluidMatrixInteraction.dsw_dpc(curVolVars.capillaryPressure());
+
+        // solute storage S = (phi*Sw + b(X)) * rho * x, x = mass or mole fraction = primary variable
+        // b = buffer power: constant (linear sorption) or b(X) (Freundlich isotherm, X = mass fraction), independent of pw
+        // dS/dx = (phi*Sw + b)*rho + rho*x*db/dX*dX/dx
+        if constexpr (numEqAnalytic > 1)
+        {
+            const auto volume_dt = Extrusion::volume(fvGeometry, scv)*curVolVars.extrusionFactor()/this->timeLoop().timeStepSize();
+            const auto porosity = curVolVars.porosity();
+            const auto dsw_dpw = -fluidMatrixInteraction.dsw_dpc(curVolVars.capillaryPressure());
+            const Scalar b = problem.bufferPower(scv, curVolVars, soluteCompIdx);
+            const Scalar x = massOrMoleFraction_(curVolVars, soluteCompIdx);
+
+            // sorption: derivative of the buffer power w.r.t. the mass fraction (0 for linear sorption or if the problem does not provide it)
+            Scalar db_dX = 0.0;
+            if constexpr (Detail::HasBufferPowerDerivative<Problem, SubControlVolume, VolumeVariables>::value)
+                db_dX = problem.bufferPowerDerivative(scv, curVolVars, soluteCompIdx);
+            Scalar dX_dx = 1.0; // mass fraction w.r.t. the primary variable
+            if constexpr (useMoles) // X = x*Ms/Mavg
+            {
+                static const Scalar Ms = FluidSystem::molarMass(soluteCompIdx);
+                static const Scalar Mw = FluidSystem::molarMass(0);
+                const Scalar Mavg = curVolVars.averageMolarMass(0);
+                dX_dx = Ms*Mw/(Mavg*Mavg);
+            }
+
+            partialDerivatives[soluteEqIdx][soluteIdx] += ((porosity*curVolVars.saturation(0) + b) + x*db_dX*dX_dx)*rho*volume_dt; // dS/dx
+            partialDerivatives[soluteEqIdx][0] += porosity*dsw_dpw*rho*x*volume_dt; // dS/dpw
+        }
     }
 
     /*!
@@ -369,6 +430,12 @@ public:
         // partial derivative of the wetting phase flux w.r.t. pw
         dI_dI[conti0EqIdx][0] += tij*upwindTerm + rho_mu*flux*insideWeight*dkrw_dsw_inside*dsw_dpw_inside;
         dI_dJ[conti0EqIdx][0] += -tij*upwindTerm + rho_mu*flux*outsideWeight*dkrw_dsw_outside*dsw_dpw_outside;
+
+        // solute flux (advection and diffusion)
+        if constexpr (numEqAnalytic > 1)
+            addSoluteFluxDerivatives_(dI_dI, dI_dJ, /*interior*/true, fvGeometry, insideVolVars, outsideVolVars,
+                                      insideScv, outsideScv, scvf, flux, insideWeight, outsideWeight, tij,
+                                      dsw_dpw_inside, dsw_dpw_outside, dkrw_dsw_inside, dkrw_dsw_outside);
     }
 
     /*!
@@ -392,6 +459,8 @@ public:
                        const ElementFluxVariablesCache& elemFluxVarsCache,
                        const SubControlVolumeFace& scvf) const
     {
+        static_assert(Detail::NumEqAnalytic<GetPropType<T, Properties::ModelTraits>>::value == 1,
+                      "compositional/localresidual.hh: analytic solute derivatives (numEqAnalytic > 1) are only implemented for cell-centered TPFA, use the Mixed model (numEqAnalytic = 1) with box");
         static_assert(!FluidSystem::isCompressible(0),
                       "richards/localresidual.hh: Analytic Jacobian only supports incompressible fluids!");
         static_assert(FluidSystem::viscosityIsConstant(0),
@@ -529,6 +598,13 @@ public:
 
         // partial derivative of the wetting phase flux w.r.t. pw
         derivativeMatrices[insideScvIdx][conti0EqIdx][0] += tij*upwindTerm + rho_mu*flux*insideWeight*dkrw_dsw_inside*dsw_dpw_inside;
+
+        // solute flux (advection and diffusion), the outside (Dirichlet) values are fixed
+        if constexpr (numEqAnalytic > 1)
+            addSoluteFluxDerivatives_(derivativeMatrices[insideScvIdx], derivativeMatrices[insideScvIdx], /*interior*/false,
+                                      fvGeometry, insideVolVars, outsideVolVars, insideScv, insideScv, scvf,
+                                      flux, insideWeight, outsideWeight, tij,
+                                      dsw_dpw_inside, 0.0, dkrw_dsw_inside, 0.0);
     }
 
     /*!
@@ -554,6 +630,135 @@ public:
         problem.addRobinFluxDerivatives(derivativeMatrices, element, fvGeometry, curElemVolVars, elemFluxVarsCache, scvf);
     }
 protected:
+
+    /*!
+     * \brief Adds the derivatives of the solute flux over scvf (CC-TPFA) to the residual of the inside scv,
+     *        w.r.t. the inside primary variables (dI_dI) and, for interior faces, the outside ones (dI_dJ)
+     *
+     * advection: F = q * rho * (wI*xI*lambdaI + wJ*xJ*lambdaJ), q = tij*(pI - pJ) + gravity (Darcy flux without mobility)
+     * diffusion: J = rhoMass * tD * (XI - XJ), Fick's law (mass averaged) with mass fractions X,
+     *            tD = area * ti*tj/(ti + tj) (interior) or area * ti (Dirichlet), ti = gI * D_eff,I
+     *            solute equation: J [kg/s] or J/Ms [mol/s], total balance: 0 [kg/s] or J*(1/Ms - 1/Mw) [mol/s]
+     * rho, rhoMass and mu are assumed constant (liquidPhase.constantDensity), pos0 = 1 (extrusion)
+     */
+    template<class Block>
+    void addSoluteFluxDerivatives_(Block& dI_dI, Block& dI_dJ, const bool interior,
+                                   const FVElementGeometry& fvGeometry,
+                                   const VolumeVariables& insideVolVars, const VolumeVariables& outsideVolVars,
+                                   const SubControlVolume& insideScv, const SubControlVolume& outsideScv,
+                                   const SubControlVolumeFace& scvf,
+                                   const Scalar flux, const Scalar insideWeight, const Scalar outsideWeight, const Scalar advectionTij,
+                                   const Scalar dsw_dpw_inside, const Scalar dsw_dpw_outside,
+                                   const Scalar dkrw_dsw_inside, const Scalar dkrw_dsw_outside) const
+    {
+        static const Scalar rho = useMoles ? insideVolVars.molarDensity(0) : insideVolVars.density(0);
+        static const Scalar mu = insideVolVars.viscosity(0);
+
+        /*
+         * advection
+         */
+        const Scalar xI = massOrMoleFraction_(insideVolVars, soluteCompIdx);
+        const Scalar xJ = massOrMoleFraction_(outsideVolVars, soluteCompIdx);
+        const Scalar lambdaI = insideVolVars.mobility(0);
+        const Scalar lambdaJ = outsideVolVars.mobility(0);
+        const Scalar upwindTermS = rho*(insideWeight*xI*lambdaI + outsideWeight*xJ*lambdaJ);
+
+        dI_dI[soluteEqIdx][0] += advectionTij*upwindTermS + flux*insideWeight*rho*xI/mu*dkrw_dsw_inside*dsw_dpw_inside;
+        dI_dI[soluteEqIdx][soluteIdx] += flux*insideWeight*rho*lambdaI;
+        if (interior)
+        {
+            dI_dJ[soluteEqIdx][0] += -advectionTij*upwindTermS + flux*outsideWeight*rho*xJ/mu*dkrw_dsw_outside*dsw_dpw_outside;
+            dI_dJ[soluteEqIdx][soluteIdx] += flux*outsideWeight*rho*lambdaJ;
+        }
+
+        /*
+         * diffusion
+         */
+        const Scalar rhoMass = 0.5*(insideVolVars.density(0) + outsideVolVars.density(0));
+        const Scalar XI = insideVolVars.massFraction(0, soluteCompIdx);
+        const Scalar XJ = outsideVolVars.massFraction(0, soluteCompIdx);
+        const Scalar DI = insideVolVars.effectiveDiffusionCoefficient(0, 0, soluteCompIdx);
+        const Scalar DJ = outsideVolVars.effectiveDiffusionCoefficient(0, 0, soluteCompIdx);
+
+        // transmissibility tD and its derivatives w.r.t. the effective diffusion coefficients (same as the TPFA Fick's law)
+        const Scalar area = Extrusion::area(fvGeometry, scvf);
+        const Scalar gI = computeTpfaTransmissibility(fvGeometry, scvf, insideScv, Scalar(1.0), insideVolVars.extrusionFactor());
+        Scalar tD = 0.0, dtD_dDI = 0.0, dtD_dDJ = 0.0;
+        if (!interior)
+        {
+            tD = area*gI*DI;
+            dtD_dDI = area*gI;
+        }
+        else
+        {
+            Scalar gJ;
+            if constexpr (dim == dimWorld)
+                gJ = -1.0*computeTpfaTransmissibility(fvGeometry, scvf, outsideScv, Scalar(1.0), outsideVolVars.extrusionFactor());
+            else
+                gJ = computeTpfaTransmissibility(fvGeometry, fvGeometry.flipScvf(scvf.index()), outsideScv, Scalar(1.0), outsideVolVars.extrusionFactor());
+            const Scalar ti = gI*DI;
+            const Scalar tj = gJ*DJ;
+            if (ti*tj > 0.0)
+            {
+                tD = area*ti*tj/(ti + tj);
+                dtD_dDI = area*tj*tj/((ti + tj)*(ti + tj))*gI;
+                dtD_dDJ = area*ti*ti/((ti + tj)*(ti + tj))*gJ;
+            }
+        }
+
+        // effective diffusion coefficient w.r.t. pw: Millington-Quirk D_eff ~ Sw^(10/3), otherwise neglected
+        const auto dD_dpw = [](const VolumeVariables& vv, const Scalar D, const Scalar dsw_dpw) -> Scalar
+        {
+            if constexpr (isMillingtonQuirk)
+            {
+                const Scalar sw = vv.saturation(0);
+                return (sw > 0.0) ? 10.0/3.0*D/sw*dsw_dpw : 0.0;
+            }
+            else
+                return 0.0;
+        };
+
+        // mass fraction w.r.t. the primary variable (mass fraction, or mole fraction: X = x*Ms/Mavg)
+        static const Scalar Ms = FluidSystem::molarMass(soluteCompIdx);
+        static const Scalar Mw = FluidSystem::molarMass(0);
+        const auto dX_dx = [](const VolumeVariables& vv) -> Scalar
+        {
+            if constexpr (useMoles)
+            {
+                const Scalar Mavg = vv.averageMolarMass(0);
+                return Ms*Mw/(Mavg*Mavg);
+            }
+            else
+                return 1.0;
+        };
+
+        // dJ w.r.t. the primary variables
+        const Scalar dJ_dxI = rhoMass*tD*dX_dx(insideVolVars);
+        const Scalar dJ_dpI = rhoMass*(XI - XJ)*dtD_dDI*dD_dpw(insideVolVars, DI, dsw_dpw_inside);
+        const Scalar dJ_dxJ = -rhoMass*tD*dX_dx(outsideVolVars);
+        const Scalar dJ_dpJ = rhoMass*(XI - XJ)*dtD_dDJ*dD_dpw(outsideVolVars, DJ, dsw_dpw_outside);
+
+        const Scalar factorSolute = useMoles ? 1.0/Ms : 1.0; // [kg/s] -> [mol/s]
+        dI_dI[soluteEqIdx][soluteIdx] += factorSolute*dJ_dxI;
+        dI_dI[soluteEqIdx][0] += factorSolute*dJ_dpI;
+        if (interior)
+        {
+            dI_dJ[soluteEqIdx][soluteIdx] += factorSolute*dJ_dxJ;
+            dI_dJ[soluteEqIdx][0] += factorSolute*dJ_dpJ;
+        }
+
+        if constexpr (useMoles) // total mole balance: J_w/Mw + J/Ms with J_w = -J
+        {
+            const Scalar factorTotal = 1.0/Ms - 1.0/Mw;
+            dI_dI[conti0EqIdx][soluteIdx] += factorTotal*dJ_dxI;
+            dI_dI[conti0EqIdx][0] += factorTotal*dJ_dpI;
+            if (interior)
+            {
+                dI_dJ[conti0EqIdx][soluteIdx] += factorTotal*dJ_dxJ;
+                dI_dJ[conti0EqIdx][0] += factorTotal*dJ_dpJ;
+            }
+        }
+    }
 
     Implementation *asImp_()
     { return static_cast<Implementation *> (this); }

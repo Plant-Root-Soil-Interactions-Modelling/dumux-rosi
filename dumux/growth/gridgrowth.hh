@@ -239,14 +239,41 @@ private:
         data_.resize();
         const auto& gv = grid_->leafGridView();
         sol_.resize(gv.size(0));
+        const auto& eMapper = fvGridGeometry_->elementMapper();
+        std::vector<bool> isSet(gv.size(0), false);
         for (const auto& element : elements(gv)) { // old elements get their old variables assigned
             if (!element.isNew()) { // get your primary variables from the map
-                const auto eIdx = fvGridGeometry_->elementMapper().index(element);
+                const auto eIdx = eMapper.index(element);
                 sol_[eIdx] = data_[element];
-            } else { // initialize new elements with the pressure of the surrounding soil (todo)
-                const auto newEIdx = fvGridGeometry_->elementMapper().index(element);
-                // const auto insertionIdx = grid_->growthInsertionIndex(element); // rhs
-                sol_[newEIdx] = -10000; // todo
+                isSet[eIdx] = true;
+            }
+        }
+        // new elements get the value of the neighbouring segment they grow from;
+        // repeated, so that chains of new segments (several new tip or lateral segments) are filled from the old segment onwards
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const auto& element : elements(gv)) {
+                const auto eIdx = eMapper.index(element);
+                if (isSet[eIdx]) {
+                    continue;
+                }
+                for (const auto& intersection : intersections(gv, element)) {
+                    if (intersection.neighbor()) {
+                        const auto nIdx = eMapper.index(intersection.outside());
+                        if (isSet[nIdx]) {
+                            sol_[eIdx] = sol_[nIdx];
+                            isSet[eIdx] = true;
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for (std::size_t eIdx = 0; eIdx < isSet.size(); eIdx++) { // fallback: new segment not connected to any old one
+            if (!isSet[eIdx]) {
+                sol_[eIdx] = -10000;
             }
         }
         // reset entries in restrictionmap
