@@ -1,0 +1,115 @@
+# Scenario 2 of Jorda et al. 2021 (Environ Sci Pollut Res, "Mechanistic modeling of pesticide uptake with a 3D plant
+# architecture model"): maize in the FOCUS Hamburg soil, substance B applied on the soil surface, 140 days with water stress
+# run with: ./coupled_1p2c_analytic_rb input/jorda2021_scenario2.input
+#
+# differences to the paper:
+# - root architecture: CPlantBox Zea_mays_1_Leitner_2010.xml (Leitner et al. 2010), confined to the soil box instead of periodic
+# - climate (Fig. S4): read by eye from the plot, daily values
+# - initial condition and bottom boundary: PEARL output, not given in the paper; here hydrostatic equilibrium
+#   with the FOCUS Hamburg water table at 200 cm depth, kept constant at the bottom (-55 cm at 145 cm depth)
+# - no degradation in soil or root (kS,r = 0.03 1/day, Tables S2 and S4): not implemented in the model
+# - Freundlich sorption and bulk density: one value for the whole soil (top layer, where the substance stays), not per layer
+# - application: 1 kg/ha during the first 0.1 day, instead of 1 day before emergence
+
+[Problem]
+Name = jorda2021_scenario2
+RootName = input/jorda2021_scenario2.input # this file is self-contained: a defaults file would bring its constant Kr and Kx,
+SoilName = input/jorda2021_scenario2.input # which take precedence over the tables per root order below
+
+[TimeLoop]
+TEnd = 12096000 # 140 days [s]
+DtInitial = 360 # [s]
+MaxTimeStepSize = 3600 # [s]
+CheckTimes = 8640 864000 1728000 2592000 3456000 4320000 5184000 6048000 6912000 7776000 8640000 9504000 10368000 11232000 12096000 # end of the application (0.1 day, so that no time step applies it for longer), then every 10 days [s]; each VTK output is ~34 MB
+
+[RootSystem]
+Seed = 1 # same root system in every run
+
+[RootSystem.Grid]
+File = ../../../../CPlantBox/modelparameter/structural/rootsystem/Zea_mays_1_Leitner_2010.xml # 31 axes, ~0.1 cm/cm3 over 0-100 cm, 93 cm deep at 89 days
+InitialT = 1 # root age at the start [days] (603 segments), so simulation day = days after planting
+Grow = True
+
+[RootSystem.Conductivity] # Fig. 2 of the paper, read by eye; order 0 = primary and basal roots ("order 1" in the paper), orders 1 and 2 = laterals ("order 2")
+# [cm/hPa/day] (paper: cm/day per cm pressure head, 1 hPa = 1.02 cm), constant, then log-linear decrease with age [day]
+Kr0 = 5.e-4 5.e-4 2.32e-4 1.08e-4 5.e-5 5.e-5
+KrAge0 = 0 10 12 14 16 1000
+Kr1 = 5.e-3 5.e-3 2.81e-3 1.58e-3 8.89e-4 5.e-4 5.e-4
+KrAge1 = 0 2 5.5 9 12.5 16 1000
+Kr2 = 5.e-3 5.e-3 2.81e-3 1.58e-3 8.89e-4 5.e-4 5.e-4
+KrAge2 = 0 2 5.5 9 12.5 16 1000
+# [cm^4/hPa/day], log-linear increase with age [day]
+Kx0 = 0.015 0.0351 0.0822 0.192 0.45 0.45
+KxAge0 = 0 4 8 12 16 1000
+Kx1 = 0.01 0.0224 0.05 0.05
+KxAge1 = 0 6.5 13 1000
+Kx2 = 0.01 0.0224 0.05 0.05
+KxAge2 = 0 6.5 13 1000
+ShootKx = 1.e5 # artificial shoot segment: high, so not limiting [cm^4/hPa/day]
+ShootKr = 0 # artificial shoot segment: no radial exchange with the soil [cm/hPa/day]
+
+[RootSystem.Collar] # potential transpiration of Fig. S4 [cm/day] times 75 x 15 cm2 [kg/day], daily values (no diurnal cycle)
+Transpiration = 0.045 0.05625 0.0675 0.10125 0.1125 0.14625 0.1575 0.2475 0.315 0.2025 0.225 0.30375 0.36 0.28125 0.3375 0.405 0.3375 0.4275 0.39375 0.45 0.48375 0.41625 0.3375 0.45 0.4725 0.3375 0.225 0.36 0.3375 0.37125 0.405 0.37125 0.45 0.50625 0.585 0.64125 0.54 0.45 0.16875 0.3375 0.28125 0.16875 0.2475 0.30375 0.2475 0.225 0.27 0.2025 0.18 0.14625 0.135 0.1125 0.1125 0.09 0.0675 0 0
+TranspirationT = 0 5 10 15 20 25 30 33 35 37 40 43 45 48 50 53 55 58 60 63 65 68 70 72 75 77 79 80 83 85 88 90 93 95 97 98 100 102 103 104 106 108 110 112 114 116 118 120 123 126 130 133 136 139 141 142 1000 # [day]
+
+[Control]
+CritCollarP = -15000 # below this collar pressure head [cm], the collar switches to a pressure condition (water stress)
+
+[RootSystem.Uptake] # Table S4, substance B
+ActiveTransport = 0 # passive: A*(P*(Cs-Cr) + epsilon*Jw*Cs)
+Permeability = 0 # P, root membrane permeability [cm/day]; the paper's 1-week runs from day 40 use 13.4 (with epsilon = 0)
+AdvectionFactor = 0.5 # epsilon [1]: advective uptake as in the paper's full season run (= PUF of Table S4)
+
+[Soil.Grid] # 75 x 15 x 145 cm, 1 cm cells
+LowerLeft = -0.375 -0.075 -1.45
+UpperRight = 0.375 0.075 0.
+Cells = 75 15 145
+
+[Soil.Layer] # Table S3: 0-30, 30-60, 60-75, 75-145 cm (75-90 and 90-145 cm only differ in bulk density)
+Number = 4 4 3 3 2 2 1 1
+Z = -1.45 -0.7501 -0.7499 -0.6001 -0.5999 -0.3001 -0.2999 0. # [m], linear in between; cell centres are at x.5 cm
+
+[Soil.VanGenuchten] # Table S3, one value per layer
+Qr = 0.036 0.030 0.029 0.015
+Qs = 0.391 0.370 0.351 0.310
+Alpha = 0.01491 0.01255 0.01808 0.02812 # [1/cm] (Table S3: 1/m)
+N = 1.468 1.565 1.598 1.606
+Ks = 201.6 273.6 244.8 244.8 # [cm/day] (Table S3: 23.33, 31.67, 28.33 1e-6 m/s)
+
+[Soil]
+BulkDensity = 1.5 # dry bulk density of the 0-30 cm layer [g/cm3] (Table S3), used for the Freundlich sorption
+
+[Soil.IC]
+P = -55 -200 # pressure head [cm]: hydrostatic, water table at 200 cm depth (FOCUS Hamburg groundwater level)
+Z = -1.45 0. # [m]
+C = 0. # no substance at the start, it comes in through the top boundary
+
+[Soil.BC.Top]
+Type = 4 # atmospheric: net flux of Climate.Precipitation, limited by the soil (critical pressure for evaporation)
+SType = 9 # managed: solute flux of Managed.Input
+
+[Soil.BC.Bot]
+Type = 1 # constant pressure head: water table at 200 cm depth (the paper prescribes PEARL pressure heads here)
+Value = -55 # [cm]
+SType = 6 # outflow with the water
+
+[Climate] # net top flux P - E of Fig. S4 [cm/day], > 0 into the soil, daily steps
+Precipitation = -0.25 -0.25 -0.15 -0.15 1.2 1.2 0.25 0.25 -0.2 -0.2 -0.1 -0.1 -0.05 -0.05 1.1 1.1 0.2 0.2 -0.05 -0.05 0.05 0.05 -0.05 -0.05 0.1 0.1 -0.05 -0.05 0.2 0.2 0.6 0.6 5.2 5.2 0.5 0.5 0 0 2.4 2.4 0.3 0.3 -0.05 -0.05 0.25 0.25 0.05 0.05 0.15 0.15 -0.05 -0.05 0.75 0.75 0.1 0.1 0.2 0.2 0 0 -0.1 -0.1
+Time = 0 2.999 3 4.999 5 6.999 7 7.999 8 11.999 12 19.999 20 30.999 31 31.999 32 32.999 33 46.999 47 47.999 48 69.999 70 70.999 71 72.999 73 73.999 74 75.999 76 76.999 77 77.999 78 78.999 79 79.999 80 80.999 81 104.999 105 105.999 106 107.999 108 108.999 109 131.999 132 134.999 135 135.999 136 136.999 137 138.999 139 1000 # [day]
+CriticalPressure = -10000 # [cm], evaporation stops below
+
+[Managed] # application of 1 kg/ha = 1e-5 g/cm2 at the surface, spread over the first 0.1 day
+Input = -1.e-4 -1.e-4 0 0 # solute flux [g/(cm2 day)], < 0 into the soil (outward normal)
+Time = 0 0.1 0.1001 1000 # [day]
+
+[Component] # Table S4, substance B
+MolarMass = 0.3 # [kg/mol]
+LiquidDiffusionCoefficient = 4.98e-10 # soil, 4.30e-5 m2/day [m2/s]
+liquidDiffCoeff = 4.98e-10 # roots [m2/s]
+BufferPower = 0 # 0: use Freundlich
+FreundlichN = 0.9
+FreundlichK = 0.255 # KF of the 0-30 cm layer, 0.064 cm3/g (g/cm3)^(1-n), in (mg/kg)/(mg/L)^n as the model uses: 0.064 * 10^(6*(1-n))
+FreundlichCMin = 1.e-10 # [g/cm3] = 0.1 ug/L: linear isotherm below, because b ~ c^(n-1) is unbounded at c -> 0 for n < 1
+
+[Assembly]
+Multithreading = false
