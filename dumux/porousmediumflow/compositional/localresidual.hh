@@ -95,8 +95,9 @@ class CompositionalLocalResidual: public GetPropType<TypeTag, Properties::BaseLo
     static constexpr int soluteCompIdx = 1; // component index of the solute
     static constexpr int soluteEqIdx = conti0EqIdx + soluteCompIdx; // solute balance equation
     static constexpr int soluteIdx = 1; // primary variable: mass or mole fraction of the solute
-    static_assert(numEqAnalytic == 1 || (numEqAnalytic == 2 && numComponents == 2 && replaceCompEqIdx == conti0EqIdx),
-                  "analytic solute derivatives are only implemented for one solute, with the total balance as equation 0");
+    //! checked in the derivative functions below (not for the whole class), so that derived residuals
+    //! (e.g. RootsAnalyticLocalResidual, cpp/roots_1pnc) can implement other analytic derivatives
+    static constexpr bool analyticSoluteSupported_ = numEqAnalytic == 1 || (numEqAnalytic == 2 && numComponents == 2 && replaceCompEqIdx == conti0EqIdx);
 
     using EffectiveDiffusivityModel = GetPropType<TypeTag, Properties::EffectiveDiffusivityModel>;
     static constexpr bool isMillingtonQuirk = std::is_same_v<EffectiveDiffusivityModel, DiffusivityMillingtonQuirk<Scalar>>;
@@ -290,6 +291,8 @@ public:
                                const VolumeVariables& curVolVars,
                                const SubControlVolume& scv) const
     {
+        static_assert(analyticSoluteSupported_,
+                      "analytic solute derivatives are only implemented for one solute, with the total balance as equation 0");
         static_assert(!FluidSystem::isCompressible(0),
                       "richards/localresidual.hh: Analytic Jacobian only supports incompressible fluids!");
         // static_assert(useMoles,
@@ -377,6 +380,8 @@ public:
                        const ElementFluxVariablesCache& elemFluxVarsCache,
                        const SubControlVolumeFace& scvf) const
     {
+        static_assert(analyticSoluteSupported_,
+                      "analytic solute derivatives are only implemented for one solute, with the total balance as equation 0");
         static_assert(!FluidSystem::isCompressible(0),
                       "richards/localresidual.hh: Analytic Jacobian only supports incompressible fluids!");
         static_assert(FluidSystem::viscosityIsConstant(0),
@@ -559,6 +564,8 @@ public:
                                        const ElementFluxVariablesCache& elemFluxVarsCache,
                                        const SubControlVolumeFace& scvf) const
     {
+        static_assert(analyticSoluteSupported_,
+                      "analytic solute derivatives are only implemented for one solute, with the total balance as equation 0");
         static_assert(!FluidSystem::isCompressible(0),
                       "richards/localresidual.hh: Analytic Jacobian only supports incompressible fluids!");
         static_assert(FluidSystem::viscosityIsConstant(0),

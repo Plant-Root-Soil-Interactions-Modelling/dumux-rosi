@@ -208,6 +208,8 @@ public:
 		b_ = getParam<Scalar>("Component.BufferPower", 0.);
 		freundlichN_ = getParam<Scalar>("Component.FreundlichN", 0.);
 		freundlichK_ = getParam<Scalar>("Component.FreundlichK", 0.);
+		bulkDensity_ = getParam<Scalar>("Soil.BulkDensity", 1.4)*1.e3; // dry bulk density [g/cm3] -> [kg/m3], default: typical mineral soil
+		freundlichCMin_ = getParam<Scalar>("Component.FreundlichCMin", 0.)*1.e3; // [g/cm3] -> [kg/m3], below: linear isotherm (b = b(cMin)), 0: none
 
 		// Output
 		std::string filestr = this->name() + ".csv"; // output file
@@ -218,7 +220,7 @@ public:
                     <<  bcBotType_ << ", " << bcBotValues_.at(0)  << " bcSTopType " << bcSTopType_[0] << "; bcSBotType " << bcSBotType_[0]
                     << ", gravitation " << gravityOn_ <<", Critical pressure "
                     << criticalPressure_ << "\n" << "Sorption:" << "buffer power "<< b_ << ", Freundlich " << freundlichK_ << ", " <<
-                    freundlichN_ << "\n" << std::flush;
+                    freundlichN_ << ", bulk density " << bulkDensity_ << " kg/m3\n" << std::flush;
             }
             
             
@@ -280,7 +282,8 @@ public:
 				return 0.;
 			} else {
                 Scalar c = volVars.massFraction(h2OIdx, compIdx)*volVars.density(h2OIdx); // mass concentration
-                return bulkDensity_*freundlichK_*std::pow(c*1e3, freundlichN_)*1e-6/c; //kg/m3 = 1e3 mg/l ; mg/kg = 1e-6 kg/kg
+                c = std::max(c, freundlichCMin_); // for n < 1, b ~ c^(n-1) is unbounded at c -> 0: linear isotherm below cMin
+                return bulkDensity_*freundlichK_*std::pow(c*1e3, freundlichN_)*1e-6/c; // [kg/m3]*[mg/kg]*1e-6 = [kg/m3], divided by c [kg/m3]: dimensionless; c*1e3 = [mg/l]
 			}
 		}
 	}
@@ -300,7 +303,7 @@ public:
 			return 0.;
 		}
 		const Scalar X = volVars.massFraction(h2OIdx, compIdx);
-		if (X <= 0) {
+		if ((X <= 0) || (X*volVars.density(h2OIdx) < freundlichCMin_)) { // b = 0 or b = b(cMin): constant
 			return 0.;
 		}
 		return (freundlichN_ - 1.)*bufferPower(scv, volVars, compIdx)/X;
@@ -1397,7 +1400,8 @@ private:
 	Scalar b_; // buffer power
 	Scalar freundlichK_; // Freundlich parameters
 	Scalar freundlichN_;
-	Scalar bulkDensity_ = 1.4; // TODO check with Mai, buffer power (1+b) or b
+	Scalar bulkDensity_; // dry bulk density [kg/m3], Soil.BulkDensity [g/cm3]
+	Scalar freundlichCMin_; // [kg/m3], Component.FreundlichCMin [g/cm3]
 	Scalar rhoW;
 	// Soil.BC.Top/Bot.CValue is a concentration [g/cm3 water] or [mol/cm3 water] (constantConcentration, dummyDirichlet)
 	// or a flux [g/(cm2 day)] or [mol/(cm2 day)] (constantFlux, constantFluxCyl)
