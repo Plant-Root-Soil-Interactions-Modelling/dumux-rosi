@@ -219,14 +219,14 @@ public:
 				const auto& range = table->first;
 				const auto& values = table->second;
 
-				// check bounds
-				if (ip > range.back()) return values.back();
-				if (ip < range[0]) return values[0];
+				// check bounds (scaled like the interpolated value below)
+				if (ip > range.back()) return fs*values.back();
+				if (ip < range[0]) return fs*values[0];
 
 				// if we are within bounds find the index of the lower bound
 				const auto lookUpIndex = std::distance(range.begin(), std::lower_bound(range.begin(), range.end(), ip));
 				if (lookUpIndex == 0)
-					return values[0];
+					return fs*values[0];
 			}
             return fs*Dumux::interpolate<Dumux::InterpolationPolicy::LinearTable>(x, table_[0]);
         }

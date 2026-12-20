@@ -1,0 +1,45 @@
+# rootsystem_1p2c_analytic: compares the analytic with the numeric Jacobian on a branched root system,
+# then runs a short simulation with the analytic Jacobian
+# ./rootsystem_1p2c_analytic input/analytic_check.input
+[Problem]
+Name = analytic_check
+EnableGravity = true
+
+[TimeLoop]
+TEnd = 86400 # 1 day [s]
+DtInitial = 360 # [s]
+MaxTimeStepSize = 3600
+PeriodicCheckTimes = 86400
+
+[RootSystem.Grid]
+File = grids/anagallis.dgf
+InitialT = 15 # days
+
+[RootSystem.Conductivity]
+Kx = 4.3 # axial conductivity [cm^4/hPa/day]
+Kr = 7.5e-2 # radial conductivity [cm/hPa/day]
+
+[RootSystem.Collar]
+Transpiration = 2e-2 # [kg/day]
+Sinusoidal = True
+
+[Soil.IC]
+P = -400 # [cm]
+
+[Component]
+liquidDiffCoeff = 1.2e-9
+MolarMass = 0.26432 # [kg/mol]
+
+[Control]
+CritCollarP = -10000 # [cm]
+
+[Assembly]
+CheckJacobian = true
+CheckJacobianPressure = 2e5 # [Pa], random perturbation of the pressures
+CheckJacobianFraction = 1e-3 # [1], random solute mass fractions in [0, 1e-3]
+NumericDifferenceMethod = 0 # central differences for the numeric reference Jacobian
+NumericDifference.BaseEpsilon = 1e-6 # larger than the default 1e-10, less round-off in the numeric reference
+
+[Vtk]
+AddProcessRank = "false"
+AddVelocity = "false"

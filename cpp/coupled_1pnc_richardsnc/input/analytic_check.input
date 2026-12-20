@@ -1,0 +1,63 @@
+# Coupled root-soil 1p2c with analytic Jacobian (coupled_1p2c_analytic), compared to the numeric Jacobian
+# (Assembly.CheckJacobian), on the static Anagallis root system (DGF) with passive solute uptake
+#   ./coupled_1p2c_analytic input/analytic_check.input
+# active uptake: -RootSystem.Uptake.ActiveTransport 1
+
+[Problem]
+Name = analytic_check
+RootName = ../roots_1pnc/input/anagallis_stomata.input
+SoilName = ../soil_richards/input/anagallis_3d.input
+
+[TimeLoop]
+TEnd = 86400 # a day [s]
+DtInitial = 360 # [s]
+MaxTimeStepSize = 3600 # [s]
+PeriodicCheckTimes = 86400
+
+[RootSystem.Grid]
+File = grids/anagallis.dgf
+
+[RootSystem.Collar]
+Transpiration = 2e-2 # [kg/day]
+Sinusoidal = True
+
+[RootSystem.Uptake]
+ActiveTransport = 0 # 0 passive: A*(P*(Cs-Cr) + epsilon*Jw*Cs), 1 active (Michaelis Menten, Vmax and Km)
+Permeability = 0.1 # P, root membrane permeability for the solute [cm/day]
+AdvectionFactor = 0.5 # epsilon, fraction of the solute carried by the water that enters the root [1]
+Vmax = 1.e-4 # [g cm-2 day-1], for active uptake
+Km = 1.e-3 # [g cm-3], for active uptake (same order as the concentrations, so that the curvature is tested)
+
+[Soil.Grid]
+LowerLeft = -0.15 -0.15 -0.4
+UpperRight = 0.15 0.15 0.
+Cells = 15 15 20 # 2 cm
+
+[Soil.BC.Top]
+Type = 2 # constant flux
+Value = 0 # [cm day-1]
+
+[Soil.BC.Bot]
+Type = 2 # constant flux
+Value = 0 # [cm day-1]
+
+[Soil.IC]
+P = -400 # [cm]
+C = 0. 0. 1.e-3 1.e-3 # solute mass fraction [1]: only in the top 10 cm
+CZ = -0.4 -0.1001 -0.0999 0. # depth [m]
+
+[Component]
+LiquidDiffusionCoefficient = 1.e-9 # soil [m2 s-1]
+liquidDiffCoeff = 1.2e-9 # roots [m2 s-1]
+MolarMass = 0.2 # [kg mol-1]
+BufferPower = 0
+
+[Control]
+cD = 0
+CritCollarP = -10000
+
+[Assembly]
+Multithreading = false
+CheckJacobian = true
+NumericDifferenceMethod = 0 # central differences for the numeric reference
+NumericDifference.BaseEpsilon = 1e-6

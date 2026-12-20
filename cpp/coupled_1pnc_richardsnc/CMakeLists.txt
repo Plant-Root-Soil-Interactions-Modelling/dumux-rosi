@@ -28,5 +28,31 @@ target_include_directories(coupled_1p2c_rb PRIVATE
     ${PROJECT_SOURCE_DIR}/../CPlantBox/src/external/tinyxml2
 )
 
+# analytic Jacobian (soil, roots and root-soil coupling), see coupled_1p2c_analytic.cc
+add_executable(coupled_1p2c_analytic EXCLUDE_FROM_ALL coupled_1p2c_analytic.cc)
+target_compile_definitions(coupled_1p2c_analytic PUBLIC DGF)
+target_include_directories(coupled_1p2c_analytic PRIVATE
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/structural
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/functional
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/external/tinyxml2
+)
+
+add_executable(coupled_1p2c_analytic_rb EXCLUDE_FROM_ALL coupled_1p2c_analytic.cc)
+target_compile_definitions(coupled_1p2c_analytic_rb PUBLIC ROOTBOX)
+target_include_directories(coupled_1p2c_analytic_rb PRIVATE
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/structural
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/functional
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/external/tinyxml2
+)
+
+# as coupled_1p2c_analytic_rb, with the block-diagonal AMG-preconditioned BiCGSTAB solver instead of the ILU0 one
+add_executable(coupled_1p2c_analytic_rb_amg EXCLUDE_FROM_ALL coupled_1p2c_analytic.cc)
+target_compile_definitions(coupled_1p2c_analytic_rb_amg PUBLIC ROOTBOX LINEARSOLVERTYPE=BlockDiagAMGBiCGSTABSolver)
+target_include_directories(coupled_1p2c_analytic_rb_amg PRIVATE
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/structural
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/functional
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/external/tinyxml2
+)
+
 # optionally set cmake build type (Release / Debug / RelWithDebInfo)
 set(CMAKE_BUILD_TYPE RelWithDebInfo)

@@ -180,7 +180,10 @@ public:
     {
         const Scalar T = fluidState.temperature(phaseIdx);
         const Scalar p = fluidState.pressure(phaseIdx);
-        const bool constantPhaseDensity = getParam<bool>("liquidPhase.constantDensity", false);// use constant // use constant density for liquid phase
+        // use constant density for liquid phase
+        // read once (static): density is called in every volume variables update, and the parameter lookup took ~20% of the
+        // run time (key parsing, string allocations and tree search); C++ initializes function-local statics once and thread-safely
+        static const bool constantPhaseDensity = getParam<bool>("liquidPhase.constantDensity", false);
 		
 		if(constantPhaseDensity)
 		{
