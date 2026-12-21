@@ -103,6 +103,16 @@ public:
         layerIdx_ = getParam<int>("Soil.Grid.layerIdx", 1);
         layer_ = InputFileFunction("Soil.Layer", "Number", "Z", layerIdx_, 0); // [1]([m])
 
+        // layer index of each element, computed once: index_() is called for every porosity, permeability and
+        // material law evaluation, and evaluating the layer input file function there was ~7% of the run time.
+        // Only for layers given in the input file (table or constant): per-element data may be set later (setData).
+        if (!homogeneous_ && hasParam("Soil.Layer.Number")) {
+            const auto& gridView = this->gridGeometry().gridView();
+            layerOfElement_.resize(gridView.size(0));
+            for (const auto& element : elements(gridView))
+                layerOfElement_[this->gridGeometry().elementMapper().index(element)] = layerFromInputFile_(element);
+        }
+
         // std::cout << "RichardsParams created: homogeneous " << homogeneous_ << " " << "\n" << std::endl;
     }
 	
@@ -240,11 +250,18 @@ public:
             }
             return 0;
         } else { // use input file function
-            auto eIdx = this->gridGeometry().elementMapper().index(element);
-            Scalar z = element.geometry().center()[dimWorld - 1];
-            //std::cout << z << "\n";
-            return size_t(layer_.f(z, eIdx)-1); // layer number starts with 1 in the input file
+            const auto eIdx = this->gridGeometry().elementMapper().index(element);
+            if (layerOfElement_.size() == this->gridGeometry().gridView().size(0))
+                return layerOfElement_[eIdx]; // precomputed in the constructor
+            return layerFromInputFile_(element);
         } // add 3D things
+    }
+
+    //! layer index from the layer input file function (layer number starts with 1 in the input file)
+    size_t layerFromInputFile_(const Element& element) const {
+        const auto eIdx = this->gridGeometry().elementMapper().index(element);
+        const Scalar z = element.geometry().center()[dimWorld - 1];
+        return size_t(layer_.f(z, eIdx)-1);
     }
 	bool useExtrusion;
 
@@ -258,6 +275,7 @@ private:
     bool homogeneous_; // soil is homogeneous
     bool three_; // 3d
     InputFileFunction layer_;
+    std::vector<size_t> layerOfElement_; // layer index per element, from layer_ (see constructor)
     int layerIdx_; // index of layer data within the grid
     std::vector<Scalar> k_; // permeability [m²]
     std::vector<Scalar> kc_; // hydraulic conductivity [m/s]
