@@ -35,7 +35,9 @@
 #include <dumux/linear/seqsolverbackend.hh> 
 #include <dumux/linear/istlsolvers.hh>
 #include <dumux/linear/linearsolvertraits.hh>
-#include <dumux/linear/linearalgebratraits.hh> 
+#include <dumux/linear/linearalgebratraits.hh>
+#include <dumux/linear/blockdiagamgumfpacksolver.hh> // dumux-rosi: AMG (soil, reused hierarchy) + UMFPack (roots)
+#include <dune/common/std/type_traits.hh> // Dune::Std::is_detected_v 
 #include <dumux/nonlinear/newtonsolver.hh>
 #include <dumux/common/timeloop.hh>
 #include <dumux/assembly/fvassembler.hh>
@@ -212,8 +214,19 @@ class TimedMultiDomainNewtonSolver : public MultiDomainNewtonSolver<Assembler, L
     using Variables = typename ParentType::Variables;
     using SolutionVector = typename Assembler::SolutionVector;
     using ResidualVector = typename Assembler::ResidualType;
+    template<class S>
+    using HasReset = decltype(std::declval<S&>().reset());
 public:
     using ParentType::ParentType;
+
+    //! start of the Newton solve of a time step (also after a failed attempt): linear solvers that keep a
+    //! preconditioner between solves (e.g. BlockDiagAMGUMFPackBiCGSTABSolver) rebuild it
+    void newtonBegin(Variables& vars) override
+    {
+        ParentType::newtonBegin(vars);
+        if constexpr (Dune::Std::is_detected_v<HasReset, LinearSolver>)
+            this->linearSolver().reset();
+    }
 
     void assembleLinearSystem(const Variables& vars) override
     {

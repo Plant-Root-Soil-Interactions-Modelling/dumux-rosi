@@ -54,5 +54,15 @@ target_include_directories(coupled_1p2c_analytic_rb_amg PRIVATE
     ${PROJECT_SOURCE_DIR}/../CPlantBox/src/external/tinyxml2
 )
 
+# as coupled_1p2c_analytic_rb, with AMG for the soil block (hierarchy reused within a time step, LinearSolver.AMGReuse)
+# and UMFPack for the root block, see dumux/linear/blockdiagamgumfpacksolver.hh (needs libsuitesparse-dev)
+add_executable(coupled_1p2c_analytic_rb_amgumf EXCLUDE_FROM_ALL coupled_1p2c_analytic.cc)
+target_compile_definitions(coupled_1p2c_analytic_rb_amgumf PUBLIC ROOTBOX LINEARSOLVERTYPE=BlockDiagAMGUMFPackBiCGSTABSolver)
+target_include_directories(coupled_1p2c_analytic_rb_amgumf PRIVATE
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/structural
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/functional
+    ${PROJECT_SOURCE_DIR}/../CPlantBox/src/external/tinyxml2
+)
+
 # optionally set cmake build type (Release / Debug / RelWithDebInfo)
 set(CMAKE_BUILD_TYPE RelWithDebInfo)

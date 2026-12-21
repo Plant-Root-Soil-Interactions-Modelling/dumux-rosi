@@ -9,6 +9,7 @@
  *  - soil: Richards2CAnalyticCC (Richards1P2CAnalyticProblem, Richards1P2CAnalyticLocalResidual)
  *  - roots: RootsOnePTwoCAnalyticCCTpfa (see cpp/roots_1pnc/properties_1p2c_analytic.hh)
  *  - coupling manager: AnalyticEmbedded1d3dCouplingManager (couplingmanager_analytic.hh)
+ *  - soil grid geometry, volume variables and flux variables cached
  */
 
 #include <dune/foamgrid/foamgrid.hh>
@@ -33,6 +34,13 @@ struct Problem<TypeTag, TTag::Richards2CAnalyticCC> { using type = Richards1P2CA
 
 template<class TypeTag>
 struct LocalResidual<TypeTag, TTag::Richards2CAnalyticCC> { using type = Richards1P2CAnalyticLocalResidual<TypeTag>; };
+
+// cache the soil grid geometry, volume variables and flux variables (transmissibilities) instead of recomputing
+// them for every element in every assembly (dumux default: all off); the soil grid does not change.
+// 1-hour jorda2021_scenario2 test: assembly 11 s -> 4.7 s, identical results, ~170 MB more memory
+template<class TypeTag> struct EnableGridGeometryCache<TypeTag, TTag::Richards2CAnalyticCC> { static constexpr bool value = true; };
+template<class TypeTag> struct EnableGridVolumeVariablesCache<TypeTag, TTag::Richards2CAnalyticCC> { static constexpr bool value = true; };
+template<class TypeTag> struct EnableGridFluxVariablesCache<TypeTag, TTag::Richards2CAnalyticCC> { static constexpr bool value = true; };
 
 using CouplingTransportAnalytic = AnalyticEmbedded1d3dCouplingManager<MultiDomainTraits<
     Properties::TTag::Richards2CAnalyticCC, Properties::TTag::RootsOnePTwoCAnalyticCCTpfa>>;

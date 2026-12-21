@@ -1,9 +1,11 @@
 """
-Same as coupled_uptake.py (same input file, input/uptake.input), but runs coupled_1p2c_analytic_rb:
-analytic Jacobian for the soil, the roots and the root-soil coupling (see coupled_1p2c_analytic.cc).
+Same as coupled_uptake.py (same input file, input/uptake.input), but runs coupled_1p2c_analytic_rb_amgumf:
+analytic Jacobian for the soil, the roots and the root-soil coupling (see coupled_1p2c_analytic.cc),
+and AMG for the soil block + UMFPack for the root block as linear solver
+(dumux/linear/blockdiagamgumfpacksolver.hh, AMG settings in [LinearSolver] of input/uptake.input; needs libsuitesparse-dev).
 Outputs are named uptake_analytic*, so they do not overwrite the outputs of coupled_uptake.py (uptake*).
 
-build first: cd build-cmake/cpp/coupled_1pnc_richardsnc && make coupled_1p2c_analytic_rb
+build first: cd build-cmake/cpp/coupled_1pnc_richardsnc && make coupled_1p2c_analytic_rb_amgumf
 """
 import os
 import glob
@@ -25,10 +27,20 @@ M_water = 0.018  # water molar mass [kg/mol]
 for f in glob.glob(name + "-*.vt[pu]") + glob.glob(name + ".pvd") + glob.glob(name + "_*.txt"):
     os.remove(f)
 
+# solver tolerances, on the command line so that coupled_uptake.py (same input file) keeps the defaults:
+# Newton.MaxRelativeShift 1e-5 (default 1e-8) saves about one Newton iteration per time step,
+# LinearSolver.ResidualReduction 1e-4 (default 1e-6, set by the Newton solver) saves about a third of the linear solver iterations
+solver_options = " -Newton.MaxRelativeShift 1e-5 -LinearSolver.ResidualReduction 1e-4"
+
+# threads for the multithreaded assembly ([Assembly] Multithreading in input/uptake.input), unless set outside:
+# on a 4-core laptop 4 threads were as fast as 8 (hyperthreading does not help)
+os.environ.setdefault("DUMUX_NUM_THREADS", "4")
+
 # run dumux
-status = os.system("./coupled_1p2c_analytic_rb input/uptake.input -Problem.Name " + name)
+program = "coupled_1p2c_analytic_rb_amgumf"  # coupled_1p2c_analytic_rb: same, with the ILU0 linear solver
+status = os.system("./" + program + " input/uptake.input -Problem.Name " + name + solver_options)
 if status != 0:
-    print("coupled_1p2c_analytic_rb stopped with an error, plotting the outputs it wrote so far")
+    print(program + " stopped with an error, plotting the outputs it wrote so far")
 
 
 def read(fname):
