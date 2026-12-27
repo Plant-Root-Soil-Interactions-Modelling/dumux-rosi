@@ -117,8 +117,7 @@ print("solute: applied {:.3f} mg, in the soil {:.3f} mg, uptake {:.3f} mg".forma
 fig, ax = figure_style.subplots12large(2, 3)
 ax[0, 0].plot(times, soil_water[0] - soil_water, "bo-", label="soil water loss")
 ax[0, 0].plot(t, water_out, "g", label="transpiration")
-ax[0, 0].plot(rain_time, rain_cumulative, "c:", label="rain - evaporation")
-ax[0, 0].set_xlim(0, times[-1])
+ax[0, 0].plot(t, np.interp(t, rain_time, rain_cumulative), "c:", label="rain - evaporation")
 ax[0, 0].set_title("Water balance")
 ax[0, 0].set_xlabel("Time (day)")
 ax[0, 0].set_ylabel("Cumulative water (cm)")
@@ -136,6 +135,7 @@ ax[0, 1].legend()
 for (h, X, centers, length), shade in zip(roots, shades):
     ax[0, 2].plot(h, centers[:, 2], ".", color=shade, markersize=2)
 ax[0, 2].set_title("Xylem pressure (light = early, dark = late)")
+ax[0, 2].set_xticks([-15000, -10000, -5000, 0])
 ax[0, 2].set_xlabel("Pressure head (cm)")
 ax[0, 2].set_ylabel("Depth (cm)")
 
@@ -194,9 +194,9 @@ ax[1].legend(fontsize="x-small", loc="center left", bbox_to_anchor=(1, 0.5))
 plt.tight_layout()
 plt.savefig(results + name + "_soil.png")
 
-# Figure 4: root system from the side at four outputs
-fig, ax = plt.subplots(1, 4, figsize=(18, 9), sharey=True, layout="constrained")
-for a, i in zip(ax, np.linspace(1, len(times) - 1, 4).round().astype(int)):
+# Figure 4: root system from the side at days 20, 70 (dry), 100 (dry), and 140
+fig, ax = plt.subplots(1, 4, figsize=(16, 7), sharey=True, layout="constrained")
+for a, i in zip(ax, [3, 8, 11, 15]):
     h, X, centers, length = roots[i]
     points = a.scatter(centers[:, 0], centers[:, 2], c=h, s=1, vmin=wilting_point, vmax=0)
     a.set_title("day {:g}: {:.0f} m".format(times[i], length))
@@ -214,6 +214,7 @@ fig, ax = figure_style.subplots12(1, 1)
 bars = ax.barh(parts, timing[-1, 5:] / 60)
 ax.bar_label(bars, fmt=" %.1f")
 ax.invert_yaxis()
+ax.margins(x=0.1)
 ax.set_xlabel("Wall time (min)")
 ax.set_title("Total {:.2f} h, {:d} time steps".format(timing[-1, 4] / 3600, len(timing)))
 plt.tight_layout()
