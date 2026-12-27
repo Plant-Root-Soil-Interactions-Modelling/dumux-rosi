@@ -1,0 +1,16 @@
+                                          start from last solution           with starting guess                 all speed-ups
+simulated days                                                 140                           140                           140
+total wall time [h]                                           4.45                          4.33                          3.12
+  assembly [min]                                       80.1 (30 %)                   71.2 (27 %)                   56.9 (30 %)
+  linear solver [min]                                  92.5 (35 %)                   83.9 (32 %)                   69.3 (37 %)
+  Newton update [min]                                   12.4 (5 %)                    11.0 (4 %)                     9.3 (5 %)
+  Newton other [min]                                     1.1 (0 %)                     3.6 (1 %)                     5.1 (3 %)
+  root growth [min]                                    69.4 (26 %)                   78.3 (30 %)                   37.1 (20 %)
+  output (VTK) [min]                                     0.7 (0 %)                     0.6 (0 %)                     0.7 (0 %)
+  bookkeeping [min]                                     10.1 (4 %)                    10.6 (4 %)                     7.8 (4 %)
+  rest [min]                                             0.7 (0 %)                     0.8 (0 %)                     0.8 (0 %)
+time steps                                                    3389                          3389                          3366
+Newton iterations                                            11301                          9527                          7860
+Newton iterations per time step                               3.33                          2.81                          2.34
+failed time steps                                                3                             3                             2
+root segments at the end                                     51072                         51072                         48813
