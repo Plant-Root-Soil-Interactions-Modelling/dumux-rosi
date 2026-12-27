@@ -71,6 +71,13 @@ public:
         std::iota(indexMapInv_.begin(), indexMapInv_.end(), 0);
     }
 
+    //! a second vector (one entry per segment, e.g. the rate of change of the solution) that is transferred to the grown grid
+    //! like the solution; it must live as long as this object
+    void setAdditionalData(SolutionVector& v) {
+        additional_ = &v;
+        additionalData_ = std::make_unique<PersistentContainer>(*grid_, 0);
+    }
+
     //! \param dt the time step size in seconds
     void grow(double dt) {
 
@@ -194,6 +201,11 @@ public:
 
             std::cout << "postGrow \n" << std::flush;
 
+        } else if constexpr (getPropValue<TypeTag, Properties::EnableGridGeometryCache>()) {
+            // no new segments, but moved tips: a cached grid geometry stores centers, areas and volumes
+            if (!updatedNodes.empty()) {
+                fvGridGeometry_->update(gv);
+            }
         }
 
         std::cout << "segments inserted \n" << std::flush;
@@ -229,6 +241,12 @@ private:
             const auto eIdx = fvGridGeometry_->elementMapper().index(element);
             data_[element] = sol_[eIdx];
         }
+        if (additional_) {
+            additionalData_->resize();
+            for (const auto& element : elements(gv)) {
+                (*additionalData_)[element] = (*additional_)[fvGridGeometry_->elementMapper().index(element)];
+            }
+        }
     }
 
     /*!
@@ -239,12 +257,19 @@ private:
         data_.resize();
         const auto& gv = grid_->leafGridView();
         sol_.resize(gv.size(0));
+        if (additional_) {
+            additionalData_->resize();
+            additional_->resize(gv.size(0));
+        }
         const auto& eMapper = fvGridGeometry_->elementMapper();
         std::vector<bool> isSet(gv.size(0), false);
         for (const auto& element : elements(gv)) { // old elements get their old variables assigned
             if (!element.isNew()) { // get your primary variables from the map
                 const auto eIdx = eMapper.index(element);
                 sol_[eIdx] = data_[element];
+                if (additional_) {
+                    (*additional_)[eIdx] = (*additionalData_)[element];
+                }
                 isSet[eIdx] = true;
             }
         }
@@ -263,6 +288,9 @@ private:
                         const auto nIdx = eMapper.index(intersection.outside());
                         if (isSet[nIdx]) {
                             sol_[eIdx] = sol_[nIdx];
+                            if (additional_) {
+                                (*additional_)[eIdx] = (*additional_)[nIdx];
+                            }
                             isSet[eIdx] = true;
                             changed = true;
                             break;
@@ -274,12 +302,20 @@ private:
         for (std::size_t eIdx = 0; eIdx < isSet.size(); eIdx++) { // fallback: new segment not connected to any old one
             if (!isSet[eIdx]) {
                 sol_[eIdx] = -10000;
+                if (additional_) {
+                    (*additional_)[eIdx] = 0.;
+                }
             }
         }
         // reset entries in restrictionmap
         data_.resize(typename PersistentContainer::Value());
         data_.shrinkToFit();
         data_.fill(typename PersistentContainer::Value());
+        if (additional_) {
+            additionalData_->resize(typename PersistentContainer::Value());
+            additionalData_->shrinkToFit();
+            additionalData_->fill(typename PersistentContainer::Value());
+        }
     }
 
     std::shared_ptr<Grid> grid_; //! the dune-foamgrid
@@ -292,6 +328,9 @@ private:
     std::vector<size_t> indexMapInv_;
 
     PersistentContainer data_; //! data container with persistent ids as key to transfer element data from old to new grid
+
+    SolutionVector* additional_ = nullptr; //! optional second vector to transfer, see setAdditionalData
+    std::unique_ptr<PersistentContainer> additionalData_;
 
     SolutionVector& sol_; // the data (non-const) to transfer from the old to the new grid
 };

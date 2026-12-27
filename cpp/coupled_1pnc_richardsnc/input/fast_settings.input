@@ -1,0 +1,36 @@
+# Fast solver settings for the coupled root-soil model with analytic Jacobian (coupled_1p2c_analytic*).
+# To use them, add to the [Problem] section of an input file:
+#   SettingsFile = input/fast_settings.input
+#
+# Precedence (highest first): command line, the input file itself, this file, the files in Problem.RootName and Problem.SoilName.
+# So a single setting can still be changed in an input file or on the command line.
+#
+# Threads: environment variable DUMUX_NUM_THREADS (default: all cores; on a 4-core laptop, 4 were faster than 8)
+
+[Assembly]
+Multithreading = true # multithreaded assembly (default false)
+
+[Newton]
+# stop as soon as the solution is good enough, without an extra iteration to confirm it: after an update below 1e-3, the next one was always below 2e-5
+MaxRelativeShift = 1.e-3 # default 1e-8
+MinSteps = 1 # default 2
+MaxSoluteShift = 1.e-2 # largest solute change / largest value (default 0: not checked); needed with 1e-3 above, which does not control the solute
+ExtrapolateStartingGuess = true # start Newton from the change of the last time step (default false); saves 19 % of the time at day 130, -5000 cm
+UseLineSearch = true # halve updates that do not reduce the residual (default false), against overshooting, e.g. heavy rain on very dry soil
+LineSearchOnlyIfDifficult = true # only in difficult time steps (default false: always, costs about 20 % of the run time)
+LineSearchMaxEasyIterations = 5 # more Newton iterations (default 5), a growing shift, or a failed attempt: difficult
+
+[LinearSolver]
+ResidualReduction = 1.e-4 # default 1e-6 (set by the Newton solver); saves about a third of the linear iterations
+
+# only for coupled_1p2c_analytic_rb_amgumf (dumux/linear/blockdiagamgumfpacksolver.hh), the other programs ignore them:
+# 1+1 smoothing sweeps and prolongation damping 1.1 instead of 2+2 and 1.6: about half the linear solver time
+AMGPreSmoothSteps = 1
+AMGPostSmoothSteps = 1
+AMGProlongationDamping = 1.1
+AMGRebuildInterval = 10 # regroup the soil cells (AMG aggregates) every 10 time steps, or earlier if the iterations go up (default 1: every step)
+AMGSmootherThreads = 0 # multithreaded smoother: 0 = as many threads as DUMUX_NUM_THREADS, 1 = one thread (default)
+RootSolver = Tree # roots solved exactly from the tips to the collar (default UMFPack): up to half the linear solver time with 50,000 segments
+# preconditioner includes the root-soil exchange: roots first, then soil with the new exchange (default: Diagonal, without it):
+# up to half the linear iterations in dry soil, no difference in wet soil
+CouplingPreconditioner = Triangular

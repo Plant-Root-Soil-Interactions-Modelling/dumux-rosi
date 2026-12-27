@@ -45,8 +45,9 @@ class CPlantBoxAdapter :public GrowthInterface<GlobalPosition> {
 
 public:
 
-    CPlantBoxAdapter(std::shared_ptr<CPlantBox::Plant> rs) :rootsystem_(rs) {
-        this->root2dune = std::vector<size_t>(rs->getNumberOfNodes());
+    //! @param artificialShoot  the grid has an extra collar node and segment, see RootSystemGridFactory::makeGrid: shifts all node indices by one
+    CPlantBoxAdapter(std::shared_ptr<CPlantBox::Plant> rs, bool artificialShoot = false) :rootsystem_(rs), shift_(artificialShoot ? 1 : 0) {
+        this->root2dune = std::vector<size_t>(rs->getNumberOfNodes() + shift_);
         std::iota(this->root2dune.begin(), this->root2dune.end(), 0);
     };
 
@@ -72,7 +73,9 @@ public:
 
     std::vector<size_t> updatedNodeIndices() const override {
         auto ni = rootsystem_->getUpdatedNodeIndices();
-        return std::vector<size_t>(ni.begin(), ni.end());
+        auto v = std::vector<size_t>(ni.begin(), ni.end());
+        for (auto& i : v) { i += shift_; }
+        return v;
     }
 
     std::vector<GlobalPosition> updatedNodes() const override {
@@ -94,7 +97,7 @@ public:
 
     std::vector<size_t> newNodeIndices() const override {
         auto v = std::vector<size_t>(rootsystem_->getNumberOfNewNodes());
-        std::iota(v.begin(), v.end(), rootsystem_->getNumberOfNodes()-rootsystem_->getNumberOfNewNodes());
+        std::iota(v.begin(), v.end(), rootsystem_->getNumberOfNodes()-rootsystem_->getNumberOfNewNodes() + shift_);
         return v;
     }
 
@@ -113,7 +116,7 @@ public:
         std::vector<Vector2i> s = rootsystem_->getNewSegments();
         auto seg = std::vector<std::array<size_t, 2>>(s.size());
         for (size_t i=0; i<s.size(); i++) {
-            seg[i] = std::array<size_t, 2>{size_t(s[i].x), size_t(s[i].y)};
+            seg[i] = std::array<size_t, 2>{size_t(s[i].x) + shift_, size_t(s[i].y) + shift_};
         }
         return seg;
     }
@@ -167,6 +170,7 @@ public:
 
 private:
     std::shared_ptr<CPlantBox::Plant> rootsystem_;
+    size_t shift_ = 0; // 1 if the grid has an artificial shoot, 0 otherwise
     std::shared_ptr<CPlantBox::Organism> storedRootSystem_; // TODO: why an organism here?
 
 };
