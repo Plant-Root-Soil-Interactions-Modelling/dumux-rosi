@@ -214,6 +214,7 @@ private:
      * upwind (fully upwind at branching points, see UpwindSchemeImpl<CCTpfa>):
      *   q_0 >= 0: F_c = q_0*u_c(0)
      *   q_0 < 0:  F_c = q_0*N_c/D, N_c = sum_{m>0, q_m>=0} u_c(m)*q_m, D = -(q_0 + sum_{m>0, q_m<0} q_m)  (F_c = 0 if D = 0)
+     *             (the derivative needs special treatment if all q_m are zero up to rounding errors, see below)
      * Fick: J = rhoBranch*d_0*(X_0 - XBranch), XBranch = sum d_m X_m / sum d_m  (0 if sum d_m = 0)
      */
     template<class PartialDerivativeMatrices>
@@ -278,7 +279,27 @@ private:
                 if (std::signbit(q[m]))
                     D -= q[m];
 
-            if (D != 0.0)
+            // mass balance of the branching point: inflow into the node = outflow D. If this is violated, the fluxes are only
+            // rounding errors (e.g. hydrostatic initial conditions), and their signs and N/D are meaningless: N = 0 would
+            // give an empty matrix row (singular matrix).
+            Scalar inflow = 0.0;
+            for (unsigned int m = 1; m < nm; ++m)
+                if (!std::signbit(q[m]))
+                    inflow += q[m];
+
+            if (!(std::abs(inflow - D) <= 1e-6*D) || D == 0.0)
+            {
+                // no flow: dF_c = dq_0*U_c, U_c is the mean of the other branches weighted by their transmissibilities
+                for (int c = 0; c < 2; ++c)
+                {
+                    Scalar U = 0.0, sumT = 0.0;
+                    for (unsigned int m = 1; m < nm; ++m) { U += t[m]*u(c, m); sumT += t[m]; }
+                    U = sumT > 0.0 ? U/sumT : u(c, 0);
+                    for (unsigned int j = 0; j < nm; ++j)
+                        dI[scvIdx[j]][eqIdx[c]][pressureIdx] += dq_dp(0, j)*U;
+                }
+            }
+            else
             {
                 for (int c = 0; c < 2; ++c)
                 {

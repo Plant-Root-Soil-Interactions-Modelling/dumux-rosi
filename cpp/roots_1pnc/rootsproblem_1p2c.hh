@@ -209,7 +209,7 @@ public:
                 }
                 d = 100. * (d - pRef_) / rho_ / g_; // Pa -> cm
             }
-            // pSoil is set in postTimeStep
+            // pSoil is set in updateSoilPressure
             userData_[name][eIdx] = d;
         }
     }
@@ -517,19 +517,9 @@ public:
                         " fraction " << 1.e6*fraction << " }\n\n";
                 }
             }
-
-            if (couplingManager_ != nullptr) { // soil pressure head at the root segments [cm]
-                const auto& gridView = this->gridGeometry().gridView();
-                if (userData_.count("pSoil")) {
-                    userData_["pSoil"].resize(gridView.size(0));
-                } else {
-                    userData_["pSoil"] = std::vector<Scalar>(gridView.size(0));
-                }
-                for (const auto& scv : scvs(fvGeometry)) {
-                    scvSoilMatricPotential_(e, fvGeometry, elemVolVars, scv);
-                }
-            }
         }
+
+        updateSoilPressure();
 
         mL_ += mLRate_*dt_; // integrate rate with old time step, we might need additional decay rate
         mRootRate_ = source[transportEqIdx]; // kg/s
@@ -537,23 +527,21 @@ public:
     }
 
     /*!
-     * much copy paste from FVProblem::scvPointSources
-     * stores the matric potential of the soil cell in userData_
+     * Sets the field p(): pressure head [cm] of the soil cell around each root segment, from the current solution of the
+     * coupling manager. Call it before writing VTK output: the grid might have grown since the last call.
+     * Segments without coupling to the soil (outside of the soil domain) get 0.
      */
-    void scvSoilMatricPotential_(const Element& element, const FVElementGeometry& fvGeometry, const ElementVolumeVariables& elemVolVars,
-                                 const SubControlVolume& scv) {
-        auto scvIdx = scv.indexInElement();
-        auto key = std::make_pair(this->gridGeometry().elementMapper().index(element), scvIdx);
-        if (this->pointSourceMap().count(key)) {
-            for (const PointSource& ps : this->pointSourceMap().at(key)) {
-                auto pointSource = ps; // we make a copy of the local point source here
-                pointSource.update(this->asImp_(), element, fvGeometry, elemVolVars, scv);
-                const auto eIdx = couplingManager_->pointSourceData(pointSource.id()).lowDimElementIdx();
-                Scalar age = this->spatialParams().age(eIdx);
-                if (age > 0) {
-                    Scalar pressure3D = couplingManager_->bulkPriVars(pointSource.id())[pressureIdx];
-                    userData_["pSoil"].at(eIdx) = 100. * (pressure3D - pRef_) / rho_ / g_; // Pa -> cm
-                }
+    void updateSoilPressure() {
+        if (couplingManager_ == nullptr) {
+            return;
+        }
+        auto& pSoil = userData_["pSoil"]; // assign keeps the vector object, which the VTK writer refers to
+        pSoil.assign(this->gridGeometry().gridView().size(0), 0.);
+        for (const auto& [key, pointSources] : this->pointSourceMap()) {
+            for (const auto& ps : pointSources) {
+                const auto eIdx = couplingManager_->pointSourceData(ps.id()).lowDimElementIdx();
+                const Scalar pressure3D = couplingManager_->bulkPriVars(ps.id())[pressureIdx];
+                pSoil.at(eIdx) = 100. * (pressure3D - pRef_) / rho_ / g_; // Pa -> cm
             }
         }
     }

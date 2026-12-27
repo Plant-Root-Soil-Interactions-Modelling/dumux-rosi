@@ -618,7 +618,8 @@ public:
                                              int compJIdx)
 
     {
-        return getParam<Scalar>("Component.liquidDiffCoeff");
+        static const Scalar liquidDiffCoeff = getParam<Scalar>("Component.liquidDiffCoeff"); // read once, called for every element in every assembly
+        return liquidDiffCoeff;
    /*     static Scalar undefined(1e10);
         Valgrind::SetUndefined(undefined);
 

@@ -5,6 +5,7 @@
 
 [Problem]
 Name = uptake
+SettingsFile = input/fast_settings.input # fast solver settings, read only by coupled_1p2c_analytic* (python/coupled_uptake_analytic.py)
 RootName = ../roots_1p/input/small_rb.input # root defaults (overwritten below)
 SoilName = ../soil_richardsnc/input/small_3d.input # soil van Genuchten parameters (grid overwritten below)
 
@@ -55,12 +56,4 @@ MolarMass = 0.2 # [kg mol-1]
 BufferPower = 0
 
 [Assembly]
-Multithreading = true # multithreaded assembly; thread count from DUMUX_NUM_THREADS (default: all cores)
-
-[LinearSolver]
-# AMG settings, used only by coupled_1p2c_analytic_rb_amgumf (dumux/linear/blockdiagamgumfpacksolver.hh);
-# other programs ignore them. 1+1 smoothing sweeps and prolongation damping 1.1 instead of dumux's 2+2 and 1.6:
-# about half the linear solver time in a 1-hour jorda2021_scenario2 test, identical results.
-AMGPreSmoothSteps = 1
-AMGPostSmoothSteps = 1
-AMGProlongationDamping = 1.1
+Multithreading = true # multithreaded assembly, threads: DUMUX_NUM_THREADS; also in SettingsFile, here for coupled_uptake.py (does not read that file)

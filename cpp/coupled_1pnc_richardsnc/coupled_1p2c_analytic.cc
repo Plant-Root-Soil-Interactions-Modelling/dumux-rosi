@@ -21,6 +21,7 @@
 
 // Dune
 #include <dune/common/parallel/mpihelper.hh>
+#include <dumux/common/initialize.hh>
 #include <dune/common/timer.hh>
 #include <dune/grid/io/file/dgfparser/dgfexception.hh>
 #include <dune/grid/io/file/vtk.hh>
@@ -98,6 +99,25 @@ void soilControl(const SoilFVGridGeometry& gridGeometry, const SoilGridVariables
     }
     std::cout << "\nWater in domain: " << cVol*1.e6 << " g at day " << t/24/3600 << " \n";
     std::cout << "...   a change of: " << (oldVol-cVol)*1.e3 << " kg = " << (oldVol-cVol)*1.e6*24*3600/dt << " g/day \n" ;
+}
+
+/*!
+ * As assembler.updateAfterGridAdaption(), but if only the root grid has changed: the sparsity pattern of the soil block
+ * of the Jacobian depends only on the soil grid and is kept
+ */
+template<class Assembler, class CouplingManager>
+void updateAssemblerAfterRootGrowth(Assembler& assembler, CouplingManager& couplingManager)
+{
+    using namespace Dune::Indices;
+    const auto& soilGG = assembler.gridGeometry(_0);
+    const auto& rootGG = assembler.gridGeometry(_1);
+    auto& jacobian = assembler.jacobian();
+    getJacobianPattern<true>(rootGG).exportIdx(jacobian[_1][_1]);
+    getCouplingJacobianPattern<true>(couplingManager, _0, soilGG, _1, rootGG).exportIdx(jacobian[_0][_1]);
+    getCouplingJacobianPattern<true>(couplingManager, _1, rootGG, _0, soilGG).exportIdx(jacobian[_1][_0]);
+    assembler.residual()[_1].resize(rootGG.numDofs());
+    if (couplingManager.hasColors()) // multithreaded assembly
+        couplingManager.computeColorsForAssembly();
 }
 
 /**
@@ -206,6 +226,17 @@ void checkJacobian(AnalyticAssembler& analyticAssembler, const Problems& problem
  * Multidomain Newton solver that accumulates the wall time spent in assembly, in the linear solver,
  * and in the update of the secondary variables (and the coupling) after each Newton update,
  * over all Newton iterations of the whole run (failed time steps included)
+ *
+ * Line search (Newton.UseLineSearch = true, default false): an update that does not reduce the residual is halved, up to
+ * Newton.LineSearchMinRelaxationFactor. Helps if Newton overshoots, e.g. heavy rain on very dry soil, but costs a residual
+ * evaluation per iteration. With Newton.LineSearchOnlyIfDifficult = true (default false: always), it is used only in
+ * difficult time steps: from the start, if the last attempt failed or the last time step was difficult; otherwise from the
+ * iteration on in which the maximum relative shift grows, or after Newton.LineSearchMaxEasyIterations (default 5) iterations.
+ * A time step is not difficult any more if it needs at most that many iterations and no update is shortened.
+ *
+ * Newton.MaxSoluteShift (default 0: off): additional convergence criterion for the solute, the largest change of the mole or
+ * mass fraction in the last iteration divided by the largest value, in the soil and in the roots. Newton.MaxRelativeShift does
+ * not control the solute: for values below 1 it is the absolute change, and the fractions are tiny.
  */
 template<class Assembler, class LinearSolver, class CouplingManager>
 class TimedMultiDomainNewtonSolver : public MultiDomainNewtonSolver<Assembler, LinearSolver, CouplingManager>
@@ -224,6 +255,8 @@ public:
     void newtonBegin(Variables& vars) override
     {
         ParentType::newtonBegin(vars);
+        lineSearch_ = !onlyIfDifficult_ || difficult_;
+        shortened_ = false;
         if constexpr (Dune::Std::is_detected_v<HasReset, LinearSolver>)
             this->linearSolver().reset();
     }
@@ -235,6 +268,44 @@ public:
         assembleTime += timer.elapsed();
     }
 
+    //! an attempt failed: the next one uses the line search from the start
+    void newtonFail(Variables& vars) override
+    {
+        ParentType::newtonFail(vars);
+        difficult_ = true;
+    }
+
+    void newtonSucceed() override
+    {
+        ParentType::newtonSucceed();
+        difficult_ = lineSearch_ && (shortened_ || this->numSteps_ > maxEasyIterations_);
+        if (lineSearch_)
+            ++numLineSearchSteps;
+    }
+
+    void newtonEndStep(Variables& vars, const SolutionVector& uLastIter) override
+    {
+        if (maxSoluteShift_ > 0.)
+        {
+            using namespace Dune::Hybrid;
+            const auto& x = VariablesBackend<Variables>::dofs(vars);
+            soluteShift_ = 0.;
+            forEach(std::make_index_sequence<2>(), [&](const auto d) {
+                double maxValue = 0.;
+                for (const auto& v : x[d])
+                    maxValue = std::max(maxValue, std::abs(double(v[1])));
+                if (maxDeltaSolute_[d] > 0.)
+                    soluteShift_ = std::max(soluteShift_, maxDeltaSolute_[d]/std::max(maxValue, 1.e-30));
+            });
+            this->endIterMsgStream_ << ", solute shift = " << soluteShift_;
+        }
+        ParentType::newtonEndStep(vars, uLastIter);
+    }
+
+    bool newtonConverged() const override
+    { return ParentType::newtonConverged() && (maxSoluteShift_ <= 0. || soluteShift_ <= maxSoluteShift_); }
+
+    int numLineSearchSteps = 0; //!< number of time steps in which the line search was used
     double assembleTime = 0.; //!< [s] wall time in assembly (residual and Jacobian)
     double solveTime = 0.; //!< [s] wall time in the linear solver
     double updateTime = 0.; //!< [s] wall time updating secondary variables and coupling after a Newton update
@@ -247,6 +318,15 @@ protected:
         try { converged = this->linearSolver().solve(this->assembler().jacobian(), deltaU, this->assembler().residual()); } // as NewtonSolver::solveLinearSystem_ (private)
         catch (...) { solveTime += timer.elapsed(); throw; } // a failed linear solve also costs time
         solveTime += timer.elapsed();
+        if (maxSoluteShift_ > 0.)
+        {
+            using namespace Dune::Hybrid;
+            forEach(std::make_index_sequence<2>(), [&](const auto d) {
+                maxDeltaSolute_[d] = 0.;
+                for (const auto& v : deltaU[d])
+                    maxDeltaSolute_[d] = std::max(maxDeltaSolute_[d], std::abs(double(v[1])));
+            });
+        }
         return converged;
     }
 
@@ -256,6 +336,132 @@ protected:
         ParentType::solutionChanged_(vars, uCurrentIter);
         updateTime += timer.elapsed();
     }
+
+    //! called by the Newton solver instead of the normal update if Newton.UseLineSearch = true
+    void lineSearchUpdate_(Variables& vars, const SolutionVector& uLastIter, const ResidualVector& deltaU) override
+    {
+        using Backend = VariablesBackend<Variables>;
+        const bool shiftGrows = this->numSteps_ > 0 && this->shift_ > this->lastShift_; // shift_: of the full update deltaU
+        if (!lineSearch_ && (shiftGrows || this->numSteps_ >= maxEasyIterations_))
+            lineSearch_ = true;
+
+        auto uCurrentIter = uLastIter;
+        if (!lineSearch_) // full update
+        {
+            Backend::axpy(-1.0, deltaU, uCurrentIter);
+            solutionChanged_(vars, uCurrentIter);
+            return;
+        }
+
+        // residual before the update: still in the assembler. Not known otherwise, if the last update was made without line search
+        this->lastReduction_ = this->linearSolver().norm(this->assembler().residual())/this->initialResidual_;
+        for (double lambda = 1.0; ; lambda *= 0.5)
+        {
+            uCurrentIter = uLastIter;
+            Backend::axpy(-lambda, deltaU, uCurrentIter);
+            solutionChanged_(vars, uCurrentIter);
+            this->computeResidualReduction_(vars);
+            if (this->reduction_ < this->lastReduction_ || lambda <= minRelaxationFactor_)
+            {
+                shortened_ = shortened_ || lambda < 1.0;
+                this->endIterMsgStream_ << ", line search: residual " << this->lastReduction_ << " -> " << this->reduction_
+                                        << " with " << lambda << " x update";
+                return;
+            }
+        }
+    }
+
+private:
+    const bool onlyIfDifficult_ = getParam<bool>("Newton.LineSearchOnlyIfDifficult", false);
+    const int maxEasyIterations_ = getParam<int>("Newton.LineSearchMaxEasyIterations", 5);
+    const double minRelaxationFactor_ = getParam<double>("Newton.LineSearchMinRelaxationFactor", 0.125); // as in Dumux::NewtonSolver
+    const double maxSoluteShift_ = getParam<double>("Newton.MaxSoluteShift", 0.);
+    double soluteShift_ = 0.; // in the last iteration
+    std::array<double, 2> maxDeltaSolute_ = {{0., 0.}}; // largest change in the soil and in the roots
+    bool lineSearch_ = false; // in use in the current time step
+    bool shortened_ = false;  // an update of the current time step was shortened
+    bool difficult_ = false;  // the last time step or attempt was difficult
+};
+
+/*!
+ * Starting guess of the Newton solver for the next time step, extrapolated from the last one:
+ *   guess = last solution + (change per second in the last time step) * (new time step size)
+ * Only the start of the iteration changes, not the equations or the convergence criterion.
+ *
+ * After each time step the extrapolation is compared with the solution that was found. It is used for the next time step
+ * only if its error was less than maxError times the change of the solution (i.e. maxError times the error of starting
+ * from the last solution). So it switches itself off if conditions change suddenly (rain, start of stress), and on again.
+ * If Newton does not converge from the guess, DuMux retries from the last solution (NewtonSolver::solve).
+ */
+template<class SolutionVector>
+class StartingGuess
+{
+    static constexpr int pressureIdx = 0;
+    static constexpr int soluteIdx = 1;
+public:
+    StartingGuess(const SolutionVector& sol, double maxError) : rate(sol), maxError_(maxError) { rate = 0.; }
+
+    //! before solving a time step of size dt: replaces sol (the last solution) by the guess, returns false if sol is unchanged
+    bool apply(SolutionVector& sol, double dt)
+    {
+        if (!hasRate_)
+            return false;
+        guess_ = sol;
+        forEachDomain_([&](const auto i) {
+            for (std::size_t k = 0; k < guess_[i].size(); ++k) {
+                const double c = guess_[i][k][soluteIdx];
+                guess_[i][k].axpy(dt, rate[i][k]);
+                if (guess_[i][k][soluteIdx] < 0.) // no negative concentrations
+                    guess_[i][k][soluteIdx] = std::max(0., c);
+            }
+        });
+        dtGuess_ = dt;
+        hasGuess_ = true;
+        if (!(error_ < maxError_))
+            return false;
+        sol = guess_;
+        ++numUsed;
+        return true;
+    }
+
+    //! after solving a time step, dt is the time step size that was solved (smaller than in apply() after a failed attempt)
+    void update(const SolutionVector& sol, const SolutionVector& oldSol, double dt)
+    {
+        error_ = std::numeric_limits<double>::max();
+        if (hasGuess_ && dt == dtGuess_) {
+            error_ = 0.;
+            forEachDomain_([&](const auto i) { // largest pressure error, the larger ratio of the two domains
+                double e = 0., change = 0.;
+                for (std::size_t k = 0; k < sol[i].size(); ++k) {
+                    e = std::max(e, std::abs(guess_[i][k][pressureIdx] - sol[i][k][pressureIdx]));
+                    change = std::max(change, std::abs(oldSol[i][k][pressureIdx] - sol[i][k][pressureIdx]));
+                }
+                error_ = std::max(error_, e/std::max(change, 1.e-30));
+            });
+        }
+        rate = sol;
+        rate -= oldSol;
+        rate *= 1./dt;
+        hasRate_ = true;
+        hasGuess_ = false;
+    }
+
+    double error() const { return error_; } //!< error of the last extrapolation relative to the change of the solution
+
+    SolutionVector rate; //!< change per second in the last time step, must be transferred to the new grid after growth
+    int numUsed = 0;
+
+private:
+    template<class F>
+    static void forEachDomain_(F&& f)
+    { Dune::Hybrid::forEach(std::make_index_sequence<SolutionVector::size()>(), std::forward<F>(f)); }
+
+    SolutionVector guess_;
+    double maxError_;
+    double error_ = std::numeric_limits<double>::max();
+    double dtGuess_ = 0.;
+    bool hasRate_ = false;
+    bool hasGuess_ = false;
 };
 
 } // namespace Dumux
@@ -269,7 +475,8 @@ int main(int argc, char** argv) try
 {
     using namespace Dumux;
 
-    // initialize MPI, finalize is done automatically on exit
+    // initialize MPI (finalize is done automatically on exit), and the multithreading backend (DUMUX_NUM_THREADS)
+    Dumux::initialize(argc, argv);
     const auto& mpiHelper = Dune::MPIHelper::instance(argc, argv); // of type MPIHelper, or FakeMPIHelper (in mpihelper.hh)
     if (mpiHelper.rank() == 0) { // print dumux start message
         DumuxMessage::print(/*firstCall=*/true);
@@ -279,6 +486,10 @@ int main(int argc, char** argv) try
 
     // parse command line arguments and input fileProperties
     Parameters::init(argc, argv);
+    // optional file with solver settings (e.g. input/fast_settings.input). Files read earlier take precedence:
+    // command line, input file, settings file, root file, soil file
+    if (hasParam("Problem.SettingsFile"))
+        Parameters::init(0, argv, getParam<std::string>("Problem.SettingsFile"));
     std::string rootName = getParam<std::string>("Problem.RootName");
     Parameters::init(0, argv, rootName);
     std::string soilName = getParam<std::string>("Problem.SoilName");
@@ -304,7 +515,9 @@ int main(int argc, char** argv) try
     std::shared_ptr<Grid> rootGrid;
     GridManager<Grid> rootGridManager; // only for dgf
     std::shared_ptr<CPlantBox::Plant> rootSystem; // only for rootbox
-    std::shared_ptr<CPlantBox::SDF_PlantBox> soilBox; // only for rootbox: confining geometry = soil domain [cm]
+    bool artificialShoot = false; // only for rootbox: extra segment between the seed node and the root collar
+    std::shared_ptr<CPlantBox::SDF_PlantBox> soilBox; // only for rootbox: soil domain [cm]
+    std::shared_ptr<CPlantBox::SDF_PlantBox> confiningBox; // only for rootbox: confining geometry of the roots = soil domain minus a margin [cm]
     GrowthModule::GrowthInterface<GlobalPosition>* growth = nullptr; // in case of RootBox (or in future PlantBox)
 	double initialTime = getParam<double>("RootSystem.Grid.InitialT", 1.);
 	// random seed of the root growth: 0 (default) = no seed (CPlantBox seeds from the clock), > 0 = same plant in every run
@@ -325,15 +538,28 @@ int main(int argc, char** argv) try
         // rootSystem->setGeometry(new CPlantBox::SDF_HalfPlane(CPlantBox::Vector3d(0.,0.,0.5), CPlantBox::Vector3d(0.,0.,1.))); // care, collar needs to be top, make sure plant seed is located below -1 cm
         const auto size = soilGridGeometry->bBoxMax() - soilGridGeometry->bBoxMin();
         soilBox = std::make_shared<CPlantBox::SDF_PlantBox>(size[0]*100, size[1]*100, size[2]*100);
-        rootSystem->setGeometry(soilBox);
+        // CPlantBox confines the roots only softly: single tips can end up slightly outside of its geometry (0.13 cm in the 140 days
+        // of input/jorda2021_scenario2.input). With a margin [cm] to the side and bottom walls they stay inside the soil domain.
+        const double margin = getParam<double>("RootSystem.Grid.ConfinementMargin", 0.);
+        confiningBox = std::make_shared<CPlantBox::SDF_PlantBox>(size[0]*100 - 2*margin, size[1]*100 - 2*margin, size[2]*100 - margin);
+        rootSystem->setGeometry(confiningBox);
         rootSystem->initialize();
 		rootSystem->simulate(initialTime, true);//need to have the plant grow befor creating the grid
         double shootZ = getParam<double>("RootSystem.Grid.ShootZ", 0.); // root system initial time
-        rootGrid = GrowthModule::RootSystemGridFactory::makeGrid(*rootSystem, shootZ, true); // in dumux/growth/rootsystemgridfactory.hh
+        artificialShoot = getParam<bool>("RootSystem.Grid.ArtificialShoot", false);
+        if (!artificialShoot) { // the collar boundary condition needs an open end
+            int atCollar = 0;
+            for (const auto& s : rootSystem->getSegments()) { atCollar += (s.x == 0); }
+            if (atCollar > 1) {
+                DUNE_THROW(Dune::InvalidStateException, atCollar << " roots start at the collar node, which is then no boundary of the root grid: "
+                           << "the plant would not transpire. Set RootSystem.Grid.ArtificialShoot = true");
+            }
+        }
+        rootGrid = GrowthModule::RootSystemGridFactory::makeGrid(*rootSystem, shootZ, true, artificialShoot); // in dumux/growth/rootsystemgridfactory.hh
         //  todo static soil for hydrotropsim ...
         //    auto soilLookup = SoilLookUpBBoxTree<GrowthModule::Grid> (soilGridView, soilGridGeoemtry->boundingBoxTree(), saturation);
         //    rootSystem->setSoil(&soilLookup);
-        growth = new GrowthModule::CPlantBoxAdapter<GlobalPosition>(rootSystem);
+        growth = new GrowthModule::CPlantBoxAdapter<GlobalPosition>(rootSystem, artificialShoot);
     }
 
     // checks that all root nodes are inside the soil domain (CPlantBox confines the roots only softly)
@@ -357,6 +583,11 @@ int main(int argc, char** argv) try
         }
     };
     checkConfinement(0.); // initial root system
+
+    // tip movement [cm] since the last rebuild of the root-soil coupling that triggers a new one (0: any movement)
+    const double rebuildTolerance = getParam<double>("RootSystem.Grid.RebuildTolerance", 1.e-2);
+    std::vector<CPlantBox::Vector3d> nodesAtRebuild; // root nodes at the last rebuild [cm]
+    if (rootSystem) { nodesAtRebuild = rootSystem->getNodes(); }
 
     // root grid geometry
     const auto& rootGridView = rootGrid->leafGridView();
@@ -489,6 +720,7 @@ int main(int argc, char** argv) try
     rootVtkWriter.addField(rootProblem->initialPressure(), "initial pressure [cm]");
     rootVtkWriter.addField(rootProblem->kr(), "kr [cm/hPa/d]");
     rootVtkWriter.addField(rootProblem->kx(), "kx [cm4/hPa/day]");
+    rootProblem->updateSoilPressure(); // soil pressure head around the segments [cm]
     rootVtkWriter.write(0.0);
 
     // the assembler with time loop for instationary problem
@@ -517,6 +749,14 @@ int main(int argc, char** argv) try
     using NewtonSolver = TimedMultiDomainNewtonSolver<Assembler, LinearSolver, CouplingManager>; // MultiDomainNewtonSolver with timers
     NewtonSolver nonLinearSolver(assembler, linearSolver, couplingManager);
 
+    // optional: extrapolated starting guess for the Newton solver (default: start from the last solution)
+    std::unique_ptr<StartingGuess<Traits::SolutionVector>> startingGuess;
+    if (tEnd > 0 && getParam<bool>("Newton.ExtrapolateStartingGuess", false)) {
+        startingGuess = std::make_unique<StartingGuess<Traits::SolutionVector>>(sol, getParam<double>("Newton.ExtrapolationMaxError", 0.5));
+        if (gridGrowth)
+            gridGrowth->setAdditionalData(startingGuess->rate[rootDomainIdx]);
+    }
+
     if (tEnd > 0 && getParam<bool>("Assembly.CheckJacobian", false)) {
         rootProblem->setTime(timeLoop->time(), timeLoop->timeStepSize());
         soilProblem->setTime(timeLoop->time(), timeLoop->timeStepSize());
@@ -532,6 +772,7 @@ int main(int argc, char** argv) try
 
         // wall time [s] of the parts of the time loop, cumulative; the Newton solver times assembly, linear solver and update itself
         double tGrowth = 0., tNewton = 0., tOutput = 0., tBookkeeping = 0.;
+        double tGrid = 0., tRootVars = 0., tCoupling = 0., tSourceMaps = 0., tPattern = 0.; // parts of tGrowth
         Dune::Timer loopTimer, partTimer;
         std::ofstream timingFile(getParam<std::string>("Problem.Name") + "_timing.txt");
         timingFile << "# cumulative wall time [s] per time step: step, simulation time [s], time step size [s], number of root segments, "
@@ -558,10 +799,17 @@ int main(int argc, char** argv) try
             line("Newton update (secondary variables, coupling)", nonLinearSolver.updateTime);
             line("Newton other (convergence checks, retries...)", newtonOther);
             line("root growth (grid, coupling maps, parameters)", tGrowth);
+            line("  - CPlantBox, root grid and parameters", tGrid);
+            line("  - secondary variables of the roots", tRootVars);
+            line("  - intersections of roots and soil", tCoupling);
+            line("  - point source maps", tSourceMaps);
+            line("  - matrix pattern and coloring", tPattern);
             line("output (VTK)", tOutput);
             line("bookkeeping (postTimeStep, text files)", tBookkeeping);
             line("rest", rest);
             line("total", total);
+            if (nonLinearSolver.numLineSearchSteps > 0)
+                std::cout << "Newton line search used in " << nonLinearSolver.numLineSearchSteps << " time steps\n";
             std::cout << std::defaultfloat << std::setprecision(6) << std::flush;
         };
         int step = 0;
@@ -587,24 +835,51 @@ int main(int argc, char** argv) try
                     double dt_growth = t + initialTime*24*3600 - growth->simTime(); // growth->simTime() includes the initial time [s]
                     if (dt_growth > 0.) {
 
+                        Dune::Timer growthTimer;
+                        const auto lap = [&growthTimer](double& t) { t += growthTimer.elapsed(); growthTimer.reset(); };
                         std::cout << "grow "<<dt_growth<<" "<<t <<" "<< growth->simTime() <<"\n"<< std::flush;
 
                         gridGrowth->grow(dt_growth);
-                        checkConfinement(t);
-                        rootProblem->spatialParams().updateParameters(*growth);
-                        rootGridVariables->updateAfterGridAdaption(sol[rootDomainIdx]); // update the secondary variables
 
-                        couplingManager->updateAfterGridAdaption(soilGridGeometry, rootGridGeometry);
-                        couplingManager->init(soilProblem, rootProblem, sol); // recompute coupling maps
-                        couplingManager->updateSolution(sol); // update the solution vector for the coupling manager
+                        rootProblem->spatialParams().updateParameters(*growth); // new segments, and creation times of moved tips
+                        lap(tGrid);
 
-                        soilProblem->computePointSourceMap(); // recompute the coupling sources
-                        rootProblem->computePointSourceMap(); // recompute the coupling sources
+                        // The coupling maps, point sources and matrix pattern of the last rebuild are kept as long as no segment
+                        // was added and no tip moved further than rebuildTolerance since that rebuild: nearly fully grown roots
+                        // still elongate a little in every step. kr and kx use the current root age in any case.
+                        bool rebuild = !growth->newSegments().empty();
+                        const auto movedIndices = growth->updatedNodeIndices();
+                        const auto movedNodes = growth->updatedNodes(); // [m]
+                        for (std::size_t i = 0; i < movedIndices.size() && !rebuild; i++) {
+                            const auto& n = nodesAtRebuild.at(movedIndices[i] - (artificialShoot ? 1 : 0)); // [cm]
+                            const GlobalPosition old({ n.x/100., n.y/100., n.z/100. });
+                            rebuild = (movedNodes[i] - old).two_norm()*100. > rebuildTolerance;
+                        }
+                        if (rebuild) {
 
-                        assembler->updateAfterGridAdaption();
-                        oldSol[rootDomainIdx] = sol[rootDomainIdx]; // update old solution to new grid
+                            checkConfinement(t);
+                            rootGridVariables->updateAfterGridAdaption(sol[rootDomainIdx]); // update the secondary variables
+                            lap(tRootVars);
 
-                        std::cout << "grew \n"<< std::flush;
+                            couplingManager->updateAfterGridAdaption(soilGridGeometry, rootGridGeometry);
+                            couplingManager->init(soilProblem, rootProblem, sol); // recompute coupling maps
+                            couplingManager->updateSolution(sol); // update the solution vector for the coupling manager
+
+                            lap(tCoupling);
+
+                            soilProblem->computePointSourceMap(); // recompute the coupling sources
+                            rootProblem->computePointSourceMap(); // recompute the coupling sources
+                            lap(tSourceMaps);
+
+                            updateAssemblerAfterRootGrowth(*assembler, *couplingManager);
+                            lap(tPattern);
+                            oldSol[rootDomainIdx] = sol[rootDomainIdx]; // update old solution to new grid
+
+                            nodesAtRebuild = rootSystem->getNodes();
+                            std::cout << "grew \n"<< std::flush;
+                        } else {
+                            std::cout << "no root growth above the tolerance, coupling not rebuilt \n"<< std::flush;
+                        }
                     }
                 }
             }
@@ -614,7 +889,18 @@ int main(int argc, char** argv) try
             assembler->setPreviousSolution(oldSol);
 
             partTimer.reset();
+            if (startingGuess) {
+                const double lastError = startingGuess->error();
+                const bool used = startingGuess->apply(sol, timeLoop->timeStepSize());
+                if (used)
+                    assembler->updateGridVariables(sol); // secondary variables of the guess; the Newton solver updates the coupling
+                if (lastError < std::numeric_limits<double>::max())
+                    std::cout << "Starting guess: " << (used ? "extrapolated" : "last solution")
+                              << " (relative error of the last extrapolation " << lastError << ")\n";
+            }
             nonLinearSolver.solve(sol, *timeLoop);
+            if (startingGuess)
+                startingGuess->update(sol, oldSol, timeLoop->timeStepSize());
             tNewton += partTimer.elapsed();
 
             soilControl(*soilGridGeometry, *soilGridVariables, sol[soilDomainIdx], oldSol[soilDomainIdx], t, dt); //debugging soil water content
@@ -643,6 +929,7 @@ int main(int argc, char** argv) try
                 rootProblem->userData("age", sol[rootDomainIdx]); // age changes with time
                 rootProblem->userData("kr", sol[rootDomainIdx]);  // conductivities change with age
                 rootProblem->userData("kx", sol[rootDomainIdx]);
+                rootProblem->updateSoilPressure(); // soil pressure head around the segments [cm]
                 rootVtkWriter.write(timeLoop->time());
                 soilVtkWriter.write(timeLoop->time());
             }
@@ -680,6 +967,7 @@ int main(int argc, char** argv) try
         rootProblem->userData("age", sol[rootDomainIdx]); // prepare fields
         rootProblem->userData("kr", sol[rootDomainIdx]);  // conductivities change with age
         rootProblem->userData("kx", sol[rootDomainIdx]);
+        rootProblem->updateSoilPressure(); // soil pressure head around the segments [cm]
         rootVtkWriter.write(1); // write vtk output
         soilVtkWriter.write(1);
         rootProblem->postTimeStep(sol[rootDomainIdx], *rootGridVariables);

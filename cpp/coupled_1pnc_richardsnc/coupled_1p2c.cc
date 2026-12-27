@@ -316,6 +316,7 @@ int main(int argc, char** argv) try
     rootVtkWriter.addField(rootProblem->initialPressure(), "initial pressure [cm]");
     rootVtkWriter.addField(rootProblem->kr(), "kr [cm/hPa/d]");
     rootVtkWriter.addField(rootProblem->kx(), "kx [cm4/hPa/day]");
+    rootProblem->updateSoilPressure(); // soil pressure head around the segments [cm]
     rootVtkWriter.write(0.0);
 
     // the assembler with time loop for instationary problem
@@ -413,6 +414,7 @@ int main(int argc, char** argv) try
                 rootProblem->userData("age", sol[rootDomainIdx]); // age changes with time
                 rootProblem->userData("kr", sol[rootDomainIdx]);  // conductivities change with age
                 rootProblem->userData("kx", sol[rootDomainIdx]);
+                rootProblem->updateSoilPressure(); // soil pressure head around the segments [cm]
                 rootVtkWriter.write(timeLoop->time());
                 soilVtkWriter.write(timeLoop->time());
             }
@@ -442,6 +444,7 @@ int main(int argc, char** argv) try
         rootProblem->userData("age", sol[rootDomainIdx]); // prepare fields
         rootProblem->userData("kr", sol[rootDomainIdx]);  // conductivities change with age
         rootProblem->userData("kx", sol[rootDomainIdx]);
+        rootProblem->updateSoilPressure(); // soil pressure head around the segments [cm]
         rootVtkWriter.write(1); // write vtk output
         soilVtkWriter.write(1);
         rootProblem->postTimeStep(sol[rootDomainIdx], *rootGridVariables);

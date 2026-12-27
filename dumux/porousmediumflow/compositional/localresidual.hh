@@ -45,6 +45,15 @@ struct HasBufferPowerDerivative<Problem, SubControlVolume, VolumeVariables,
     std::void_t<decltype(std::declval<const Problem&>().bufferPowerDerivative(std::declval<const SubControlVolume&>(),
                                                                                std::declval<const VolumeVariables&>(), 0))>>
 : std::true_type {};
+
+//! true if the volume variables store the derivatives of the material law (DerivativeVolumeVariables)
+template<class VolumeVariables, class = void>
+struct HasMaterialLawDerivatives : std::false_type {};
+
+template<class VolumeVariables>
+struct HasMaterialLawDerivatives<VolumeVariables,
+    std::void_t<decltype(std::declval<const VolumeVariables&>().dsw_dpc()), decltype(std::declval<const VolumeVariables&>().dkrw_dsw())>>
+: std::true_type {};
 } // end namespace Detail
 
 /*!
@@ -105,6 +114,25 @@ class CompositionalLocalResidual: public GetPropType<TypeTag, Properties::BaseLo
     //! mass or mole fraction (= primary variable of the solute)
     static Scalar massOrMoleFraction_(const VolumeVariables& volVars, const int compIdx)
     { return useMoles ? volVars.moleFraction(0, compIdx) : volVars.massFraction(0, compIdx); }
+
+    //! material law derivatives: stored in the volume variables (DerivativeVolumeVariables), otherwise evaluated here
+    template<class FluidMatrixInteraction>
+    static Scalar dsw_dpc_(const FluidMatrixInteraction& fluidMatrixInteraction, const VolumeVariables& volVars)
+    {
+        if constexpr (Detail::HasMaterialLawDerivatives<VolumeVariables>::value)
+            return volVars.dsw_dpc();
+        else
+            return fluidMatrixInteraction.dsw_dpc(volVars.capillaryPressure());
+    }
+    template<class FluidMatrixInteraction>
+    static Scalar dkrw_dsw_(const FluidMatrixInteraction& fluidMatrixInteraction, const VolumeVariables& volVars)
+    {
+        if constexpr (Detail::HasMaterialLawDerivatives<VolumeVariables>::value)
+            return volVars.dkrw_dsw();
+        else
+            return fluidMatrixInteraction.dkrw_dsw(volVars.saturation(0));
+    }
+
 	struct InvalidElemSol
     {
         template<class Index>
@@ -304,7 +332,7 @@ public:
         // partial derivative of storage term w.r.t. p_w
         // d(Sw*rho*phi*V/dt)/dpw = rho*phi*V/dt*dsw/dpw = rho*phi*V/dt*dsw/dpc*dpc/dpw = -rho*phi*V/dt*dsw/dpc
         const auto fluidMatrixInteraction = problem.spatialParams().fluidMatrixInteraction(element, scv, InvalidElemSol{});
-        partialDerivatives[conti0EqIdx][0] += -rho*poreVolume/this->timeLoop().timeStepSize()*fluidMatrixInteraction.dsw_dpc(curVolVars.capillaryPressure());
+        partialDerivatives[conti0EqIdx][0] += -rho*poreVolume/this->timeLoop().timeStepSize()*dsw_dpc_(fluidMatrixInteraction, curVolVars);
 
         // solute storage S = (phi*Sw + b(X)) * rho * x, x = mass or mole fraction = primary variable
         // b = buffer power: constant (linear sorption) or b(X) (Freundlich isotherm, X = mass fraction), independent of pw
@@ -313,7 +341,7 @@ public:
         {
             const auto volume_dt = Extrusion::volume(fvGeometry, scv)*curVolVars.extrusionFactor()/this->timeLoop().timeStepSize();
             const auto porosity = curVolVars.porosity();
-            const auto dsw_dpw = -fluidMatrixInteraction.dsw_dpc(curVolVars.capillaryPressure());
+            const auto dsw_dpw = -dsw_dpc_(fluidMatrixInteraction, curVolVars);
             const Scalar b = problem.bufferPower(scv, curVolVars, soluteCompIdx);
             const Scalar x = massOrMoleFraction_(curVolVars, soluteCompIdx);
 
@@ -416,14 +444,10 @@ public:
         const auto outsideFluidMatrixInteraction = problem.spatialParams().fluidMatrixInteraction(outsideElement, outsideScv, InvalidElemSol{});
 
         // material law derivatives
-        const auto insideSw = insideVolVars.saturation(0);
-        const auto outsideSw = outsideVolVars.saturation(0);
-        const auto insidePc = insideVolVars.capillaryPressure();
-        const auto outsidePc = outsideVolVars.capillaryPressure();
-        const auto dkrw_dsw_inside = insideFluidMatrixInteraction.dkrw_dsw(insideSw);
-        const auto dkrw_dsw_outside = outsideFluidMatrixInteraction.dkrw_dsw(outsideSw);
-        const auto dsw_dpw_inside = -insideFluidMatrixInteraction.dsw_dpc(insidePc);
-        const auto dsw_dpw_outside = -outsideFluidMatrixInteraction.dsw_dpc(outsidePc);
+        const auto dkrw_dsw_inside = dkrw_dsw_(insideFluidMatrixInteraction, insideVolVars);
+        const auto dkrw_dsw_outside = dkrw_dsw_(outsideFluidMatrixInteraction, outsideVolVars);
+        const auto dsw_dpw_inside = -dsw_dpc_(insideFluidMatrixInteraction, insideVolVars);
+        const auto dsw_dpw_outside = -dsw_dpc_(outsideFluidMatrixInteraction, outsideVolVars);
 
         // the transmissibility
         const auto tij = elemFluxVarsCache[scvf].advectionTij();
@@ -499,14 +523,10 @@ public:
         const auto outsideFluidMatrixInteraction = problem.spatialParams().fluidMatrixInteraction(element, outsideScv, InvalidElemSol{});
 
         // material law derivatives
-        const auto insideSw = insideVolVars.saturation(0);
-        const auto outsideSw = outsideVolVars.saturation(0);
-        const auto insidePc = insideVolVars.capillaryPressure();
-        const auto outsidePc = outsideVolVars.capillaryPressure();
-        const auto dkrw_dsw_inside = insideFluidMatrixInteraction.dkrw_dsw(insideSw);
-        const auto dkrw_dsw_outside = outsideFluidMatrixInteraction.dkrw_dsw(outsideSw);
-        const auto dsw_dpw_inside = -insideFluidMatrixInteraction.dsw_dpc(insidePc);
-        const auto dsw_dpw_outside = -outsideFluidMatrixInteraction.dsw_dpc(outsidePc);
+        const auto dkrw_dsw_inside = dkrw_dsw_(insideFluidMatrixInteraction, insideVolVars);
+        const auto dkrw_dsw_outside = dkrw_dsw_(outsideFluidMatrixInteraction, outsideVolVars);
+        const auto dsw_dpw_inside = -dsw_dpc_(insideFluidMatrixInteraction, insideVolVars);
+        const auto dsw_dpw_outside = -dsw_dpc_(outsideFluidMatrixInteraction, outsideVolVars);
 
         // so far it was the same as for tpfa
         // the transmissibilities (flux derivatives with respect to all pw-dofs on the element)
@@ -595,10 +615,8 @@ public:
         const auto upwindTerm = rho*insideVolVars.mobility(0)*insideWeight + rho*outsideVolVars.mobility(0)*outsideWeight;
 
         // material law derivatives
-        const auto insideSw = insideVolVars.saturation(0);
-        const auto insidePc = insideVolVars.capillaryPressure();
-        const auto dkrw_dsw_inside = insideFluidMatrixInteraction.dkrw_dsw(insideSw);
-        const auto dsw_dpw_inside = -insideFluidMatrixInteraction.dsw_dpc(insidePc);
+        const auto dkrw_dsw_inside = dkrw_dsw_(insideFluidMatrixInteraction, insideVolVars);
+        const auto dsw_dpw_inside = -dsw_dpc_(insideFluidMatrixInteraction, insideVolVars);
 
         // the transmissibility
         const auto tij = elemFluxVarsCache[scvf].advectionTij();

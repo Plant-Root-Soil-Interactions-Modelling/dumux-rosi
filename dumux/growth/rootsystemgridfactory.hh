@@ -23,6 +23,7 @@
 #ifndef DUMUX_ROOTSYSTEM_GRIDFACTORY_HH
 #define DUMUX_ROOTSYSTEM_GRIDFACTORY_HH
 
+#include <algorithm>
 #include <dune/foamgrid/foamgrid.hh>
 #include <dune/grid/common/gridfactory.hh>
 #include <MappedOrganism.h>
@@ -46,8 +47,18 @@ public:
     //! export grid type
     using Grid = Dune::FoamGrid<1, 3>;
 
-    //! make the grid from the initial root system
-    static std::shared_ptr<Grid> makeGrid(const CPlantBox::Plant& rs, double shootZ = 0., bool verbose = false)
+    /**
+     * make the grid from the initial root system
+     *
+     * @param rs                the plant
+     * @param shootZ            z-coordinate of the root collar [cm]
+     * @param artificialShoot   false: the first node (seed) is moved to shootZ and is the collar.
+     *                          true: the first node stays where it is, and an extra segment connects it to a new collar node at shootZ
+     *                          (as MappedPlant::enableExtraNode). Needed if several roots start at the first node: it is then no
+     *                          boundary of the grid, and the collar boundary condition (transpiration) is never applied.
+     *                          All node indices are shifted by one, use the same setting in CPlantBoxAdapter.
+     */
+    static std::shared_ptr<Grid> makeGrid(const CPlantBox::Plant& rs, double shootZ = 0., bool verbose = false, bool artificialShoot = false)
     {
         // the grid factory creates the grid
         if (verbose) std::cout << "RootSystemGridFactory: " << std::endl;
@@ -55,20 +66,30 @@ public:
         constexpr auto line = Dune::GeometryTypes::line;
 
         auto nodes = rs.getNodes();
-        nodes[0].z = shootZ; // optionally, fix depth of first node
+        if (artificialShoot) {
+            nodes.insert(nodes.begin(), CPlantBox::Vector3d(nodes[0].x, nodes[0].y, shootZ)); // new collar node
+        } else {
+            nodes[0].z = shootZ; // optionally, fix depth of first node
+        }
         int counter = 0;
         for (const auto& n : nodes) {
             if (verbose) std::cout << "-- add vertex " << counter++ <<  " at " << n.toString() << std::endl;
             factory.insertVertex(convert_(n));
         }
 
-        const auto shootSegments = rs.getSegments( CPlantBox::Organism::ot_stem);//getShootSegments();
-        for (const auto& s : shootSegments) {
-            if (verbose) std::cout << "-- add element with vertices " << s.toString() << std::endl;
-            factory.insertElement(line, convert_(s));
+        auto segments = rs.getSegments( CPlantBox::Organism::ot_stem);
+        const auto rootSegments = rs.getSegments( CPlantBox::Organism::ot_root);
+        segments.insert(segments.end(), rootSegments.begin(), rootSegments.end());
+        if (artificialShoot) {
+            for (auto& s : segments) { // shift
+                s.x++;
+                s.y++;
+            }
+            segments.push_back(CPlantBox::Vector2i(0, 1));
         }
-
-        const auto segments = rs.getSegments( CPlantBox::Organism::ot_root);
+        // The growth interface assumes that segment i ends in node i+1 (root2dune is the identity initially), but getSegments()
+        // returns them root by root. Without sorting, segments get the age, order and radius of other segments.
+        std::sort(segments.begin(), segments.end(), [](const auto& a, const auto& b) { return a.y < b.y; });
         for (const auto& s : segments) {
             if (verbose) std::cout << "-- add element with vertices " << s.toString() << std::endl;
             factory.insertElement(line, convert_(s));
